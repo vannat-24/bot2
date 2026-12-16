@@ -40,11 +40,6 @@ MAIN_MENU = ReplyKeyboardMarkup(
     keyboard=[
         [KeyboardButton(text="🎬 មើលរឿង"), KeyboardButton(text="💳 បង់ប្រាក់")],
         [KeyboardButton(text="📊 ស្ថានភាព"), KeyboardButton(text="❓ ជំនួយ")],
-        *(
-            [[KeyboardButton(text="🌐 Web View", web_app=WebAppInfo(url=WEBAPP_URL))]]
-            if WEBAPP_URL.startswith("https://")
-            else []
-        ),
     ],
     resize_keyboard=True,
 )
