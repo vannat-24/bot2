@@ -105,6 +105,30 @@ async def init_db() -> None:
                 )
                 """
             )
+            await conn.execute(
+                """
+                CREATE TABLE IF NOT EXISTS auto_replies (
+                    id SERIAL PRIMARY KEY,
+                    keyword TEXT NOT NULL,
+                    reply_text TEXT NOT NULL,
+                    created_at TEXT NOT NULL
+                )
+                """
+            )
+            await conn.execute(
+                """
+                CREATE TABLE IF NOT EXISTS user_messages (
+                    id SERIAL PRIMARY KEY,
+                    user_id BIGINT NOT NULL,
+                    username TEXT,
+                    full_name TEXT,
+                    message_text TEXT NOT NULL,
+                    reply_text TEXT,
+                    status TEXT NOT NULL DEFAULT 'open',
+                    created_at TEXT NOT NULL
+                )
+                """
+            )
         return
 
     db_dir = os.path.dirname(DB_PATH)
@@ -185,6 +209,30 @@ async def init_db() -> None:
                 key TEXT PRIMARY KEY,
                 state TEXT,
                 data TEXT NOT NULL DEFAULT '{}'
+            )
+            """
+        )
+        await db.execute(
+            """
+            CREATE TABLE IF NOT EXISTS auto_replies (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                keyword TEXT NOT NULL,
+                reply_text TEXT NOT NULL,
+                created_at TEXT NOT NULL
+            )
+            """
+        )
+        await db.execute(
+            """
+            CREATE TABLE IF NOT EXISTS user_messages (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                user_id INTEGER NOT NULL,
+                username TEXT,
+                full_name TEXT,
+                message_text TEXT NOT NULL,
+                reply_text TEXT,
+                status TEXT NOT NULL DEFAULT 'open',
+                created_at TEXT NOT NULL
             )
             """
         )
@@ -717,3 +765,152 @@ async def set_fsm_data_record(key: str, data: dict) -> None:
             (key, payload),
         )
         await db.commit()
+
+
+# --- Auto-Reply & Message Management helpers ---
+
+async def add_auto_reply(keyword: str, reply_text: str) -> int:
+    now_iso = utc_now().isoformat()
+    kw = keyword.strip().lower()
+    if USE_POSTGRES:
+        pool = await _get_pg_pool()
+        async with pool.acquire() as conn:
+            return await conn.fetchval(
+                """
+                INSERT INTO auto_replies (keyword, reply_text, created_at)
+                VALUES ($1, $2, $3)
+                RETURNING id
+                """,
+                kw, reply_text.strip(), now_iso,
+            )
+
+    async with aiosqlite.connect(DB_PATH) as db:
+        cursor = await db.execute(
+            "INSERT INTO auto_replies (keyword, reply_text, created_at) VALUES (?, ?, ?)",
+            (kw, reply_text.strip(), now_iso),
+        )
+        await db.commit()
+        return cursor.lastrowid
+
+
+async def list_auto_replies() -> list[dict]:
+    if USE_POSTGRES:
+        pool = await _get_pg_pool()
+        async with pool.acquire() as conn:
+            rows = await conn.fetch("SELECT * FROM auto_replies ORDER BY id ASC")
+            return [dict(r) for r in rows]
+
+    async with aiosqlite.connect(DB_PATH) as db:
+        db.row_factory = aiosqlite.Row
+        async with db.execute("SELECT * FROM auto_replies ORDER BY id ASC") as cursor:
+            rows = await cursor.fetchall()
+            return [dict(r) for r in rows]
+
+
+async def delete_auto_reply(rule_id: int) -> bool:
+    if USE_POSTGRES:
+        pool = await _get_pg_pool()
+        async with pool.acquire() as conn:
+            result = await conn.execute("DELETE FROM auto_replies WHERE id = $1", rule_id)
+            return result.endswith("1")
+
+    async with aiosqlite.connect(DB_PATH) as db:
+        cursor = await db.execute("DELETE FROM auto_replies WHERE id = ?", (rule_id,))
+        await db.commit()
+        return cursor.rowcount > 0
+
+
+async def find_auto_reply(text: str) -> str | None:
+    lowered = text.lower()
+    rules = await list_auto_replies()
+    for rule in rules:
+        if rule["keyword"] and rule["keyword"] in lowered:
+            return rule["reply_text"]
+    return None
+
+
+async def log_user_message(
+    user_id: int, username: str | None, full_name: str, message_text: str
+) -> int:
+    now_iso = utc_now().isoformat()
+    if USE_POSTGRES:
+        pool = await _get_pg_pool()
+        async with pool.acquire() as conn:
+            return await conn.fetchval(
+                """
+                INSERT INTO user_messages (user_id, username, full_name, message_text, status, created_at)
+                VALUES ($1, $2, $3, $4, 'open', $5)
+                RETURNING id
+                """,
+                user_id, username, full_name, message_text, now_iso,
+            )
+
+    async with aiosqlite.connect(DB_PATH) as db:
+        cursor = await db.execute(
+            """
+            INSERT INTO user_messages (user_id, username, full_name, message_text, status, created_at)
+            VALUES (?, ?, ?, ?, 'open', ?)
+            """,
+            (user_id, username, full_name, message_text, now_iso),
+        )
+        await db.commit()
+        return cursor.lastrowid
+
+
+async def list_recent_messages(limit: int = 15) -> list[dict]:
+    if USE_POSTGRES:
+        pool = await _get_pg_pool()
+        async with pool.acquire() as conn:
+            rows = await conn.fetch(
+                "SELECT * FROM user_messages ORDER BY id DESC LIMIT $1", limit
+            )
+            return [dict(r) for r in rows]
+
+    async with aiosqlite.connect(DB_PATH) as db:
+        db.row_factory = aiosqlite.Row
+        async with db.execute(
+            "SELECT * FROM user_messages ORDER BY id DESC LIMIT ?", (limit,)
+        ) as cursor:
+            rows = await cursor.fetchall()
+            return [dict(r) for r in rows]
+
+
+async def get_user_message(msg_id: int) -> dict | None:
+    if USE_POSTGRES:
+        pool = await _get_pg_pool()
+        async with pool.acquire() as conn:
+            row = await conn.fetchrow("SELECT * FROM user_messages WHERE id = $1", msg_id)
+            return dict(row) if row else None
+
+    async with aiosqlite.connect(DB_PATH) as db:
+        db.row_factory = aiosqlite.Row
+        async with db.execute("SELECT * FROM user_messages WHERE id = ?", (msg_id,)) as cursor:
+            row = await cursor.fetchone()
+            return dict(row) if row else None
+
+
+async def mark_message_replied(msg_id: int, reply_text: str) -> bool:
+    if USE_POSTGRES:
+        pool = await _get_pg_pool()
+        async with pool.acquire() as conn:
+            result = await conn.execute(
+                """
+                UPDATE user_messages
+                SET status = 'replied', reply_text = $1
+                WHERE id = $2
+                """,
+                reply_text, msg_id,
+            )
+            return result.endswith("1")
+
+    async with aiosqlite.connect(DB_PATH) as db:
+        cursor = await db.execute(
+            """
+            UPDATE user_messages
+            SET status = 'replied', reply_text = ?
+            WHERE id = ?
+            """,
+            (reply_text, msg_id),
+        )
+        await db.commit()
+        return cursor.rowcount > 0

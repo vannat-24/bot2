@@ -19,8 +19,11 @@ from aiogram.types import (
 from config import ABA_INFO, ACLEDA_INFO, ACLEDA_LINK, ADMIN_CONTACT, ADMIN_IDS, PLANS, WEBAPP_URL, WING_INFO
 from database import (
     create_pending_payment,
+    find_auto_reply,
     get_all_stories,
     get_subscription,
+    log_user_message,
+    mark_message_replied,
     upsert_user,
 )
 
@@ -343,28 +346,66 @@ async def cb_faq(callback: CallbackQuery) -> None:
 
 
 @router.message(F.text)
-async def handle_user_question(message: Message, state: FSMContext) -> None:
-    q = (message.text or "").lower()
+async def handle_user_question(message: Message, state: FSMContext, bot: Bot) -> None:
+    text = (message.text or "").strip()
+    user = message.from_user
+    if user:
+        await upsert_user(user.id, user.username, user.full_name)
+        msg_id = await log_user_message(user.id, user.username, user.full_name, text)
+    else:
+        msg_id = 0
+
+    custom_reply = await find_auto_reply(text)
+    if custom_reply:
+        await message.answer(custom_reply)
+        if msg_id:
+            await mark_message_replied(msg_id, custom_reply)
+        return
+
+    q = text.lower()
     if any(k in q for k in ("តម្លៃ", "ប៉ុន្មាន", "price", "plan", "ខែ", "ឆ្នាំ")):
-        await message.answer(
+        reply = (
             "💰 <b>តម្លៃគម្រោង VIP</b>\n"
             + "\n".join(f"• {info['label']} — <b>${info['price']}</b>" for info in PLANS.values())
-            + "\n\nចុច «💳 បង់ប្រាក់» ដើម្បីទទួល QR Code បង់ប្រាក់!",
-            parse_mode="HTML",
+            + "\n\nចុច «💳 បង់ប្រាក់» ដើម្បីទទួល QR Code បង់ប្រាក់!"
         )
+        await message.answer(reply, parse_mode="HTML")
+        if msg_id:
+            await mark_message_replied(msg_id, reply)
     elif any(k in q for k in ("qr", "បង់", "pay", "aba", "acleda", "wing", "khqr", "វេរ")):
         await menu_payment(message, state)
+        if msg_id:
+            await mark_message_replied(msg_id, "[auto:payment_menu]")
     elif any(k in q for k in ("link", "channel", "ចូល", "រឿង", "មើល")):
-        await message.answer(
+        reply = (
             "🔗 ក្រោយបង់ប្រាក់ និង Admin អនុម័តរួច Bot នឹងផ្ញើ Invite Link ចូល Private Channel ជូនអ្នកដោយស្វ័យប្រវត្តិ។\n"
             "ចុច «🎬 មើលរឿង» ឬ «📊 ស្ថានភាព» ដើម្បីពិនិត្យសិទ្ធិរបស់អ្នក!"
         )
+        await message.answer(reply)
+        if msg_id:
+            await mark_message_replied(msg_id, reply)
     elif any(k in q for k in ("status", "ស្ថានភាព", "ផុត", "ថ្ងៃ")):
         await send_status_info(message)
+        if msg_id:
+            await mark_message_replied(msg_id, "[auto:status]")
     else:
         await message.answer(
-            "🤖 អរគុណសម្រាប់សំណួររបស់អ្នក!\n"
-            "សូមជ្រើសរើសប្រធានបទខាងក្រោម ឬទំនាក់ទំនង Admin ដោយផ្ទាល់៖ "
+            "🤖 អរគុណសម្រាប់សាររបស់អ្នក! Admin បានទទួលសារហើយ នឹងឆ្លើយតបឆាប់ៗ។\n"
+            "អ្នកក៏អាចជ្រើសរើសប្រធានបទខាងក្រោម ឬទំនាក់ទំនង Admin ផ្ទាល់៖ "
             f"{ADMIN_CONTACT}",
             reply_markup=build_faq_keyboard(),
         )
+        if user:
+            uname = f"@{user.username}" if user.username else "គ្មាន Username"
+            for admin_id in ADMIN_IDS:
+                try:
+                    await bot.send_message(
+                        admin_id,
+                        f"💬 <b>សារថ្មី #{msg_id}</b>\n"
+                        f"👤 {user.full_name} ({uname}) | <code>{user.id}</code>\n"
+                        f"📝 {text}\n\n"
+                        f"👉 ឆ្លើយតប៖ <code>/reply {msg_id} សាររបស់អ្នក</code>",
+                        parse_mode="HTML",
+                    )
+                except Exception as e:
+                    logger.warning("Failed to notify admin %s of message: %s", admin_id, e)

@@ -12,13 +12,19 @@ from aiogram.types import (
 
 from config import ADMIN_CONTACT, ADMIN_IDS, CHANNEL_ID, PLANS
 from database import (
+    add_auto_reply,
     add_story,
+    delete_auto_reply,
     get_all_stories,
     get_all_user_ids,
     get_pending_payment,
     get_stats,
+    get_user_message,
     grant_subscription,
+    list_auto_replies,
     list_pending_payments,
+    list_recent_messages,
+    mark_message_replied,
     revoke_subscription,
     save_invite_link,
     update_pending_payment_status,
@@ -350,3 +356,120 @@ async def cmd_pending(message: Message) -> None:
         except Exception as e:
             logger.warning("Failed to send pending payment #%s: %s", p["id"], e)
             await message.answer(caption, parse_mode="HTML", reply_markup=kb)
+
+
+@router.message(Command("addreply"))
+async def cmd_addreply(message: Message) -> None:
+    raw = (message.text or "").partition(" ")[2].strip()
+    if "|" not in raw:
+        await message.answer(
+            "ទម្រង់ប្រើ៖ <code>/addreply ពាក្យគន្លឹះ | សារឆ្លើយតប</code>\n"
+            "ឧទាហរណ៍៖ <code>/addreply សួស្តី | សួស្តីបង! ចុច 💳 បង់ប្រាក់ ដើម្បីចូល VIP</code>",
+            parse_mode="HTML",
+        )
+        return
+
+    keyword, reply_text = [x.strip() for x in raw.split("|", 1)]
+    if not keyword or not reply_text:
+        await message.answer("❌ សូមបំពេញទាំងពាក្យគន្លឹះ និងសារឆ្លើយតប។")
+        return
+
+    rule_id = await add_auto_reply(keyword, reply_text)
+    await message.answer(
+        f"✅ បានបន្ថែម Auto-Reply #{rule_id}\n"
+        f"🔑 Keyword: <code>{keyword}</code>\n"
+        f"💬 Reply: {reply_text}",
+        parse_mode="HTML",
+    )
+
+
+@router.message(Command("replies"))
+async def cmd_replies(message: Message) -> None:
+    rules = await list_auto_replies()
+    if not rules:
+        await message.answer("📭 មិនទាន់មាន Auto-Reply rules នៅឡើយទេ។ ប្រើ /addreply ដើម្បីបន្ថែម។")
+        return
+
+    lines = [
+        f"• <b>#{r['id']}</b> [<code>{r['keyword']}</code>] → {r['reply_text']}"
+        for r in rules
+    ]
+    await message.answer(
+        "🤖 <b>បញ្ជី Auto-Reply Rules</b>\n\n"
+        + "\n".join(lines)
+        + "\n\nលុបតាម៖ <code>/delreply &lt;id&gt;</code>",
+        parse_mode="HTML",
+    )
+
+
+@router.message(Command("delreply"))
+async def cmd_delreply(message: Message) -> None:
+    parts = (message.text or "").split()
+    if len(parts) != 2 or not parts[1].isdigit():
+        await message.answer("ទម្រង់ប្រើ៖ <code>/delreply &lt;id&gt;</code>", parse_mode="HTML")
+        return
+
+    ok = await delete_auto_reply(int(parts[1]))
+    if ok:
+        await message.answer(f"🗑️ បានលុប Auto-Reply #{parts[1]} រួចរាល់។")
+    else:
+        await message.answer("❌ រកមិនឃើញ Auto-Reply ID នេះទេ។")
+
+
+@router.message(Command("messages"))
+async def cmd_messages(message: Message) -> None:
+    msgs = await list_recent_messages(limit=15)
+    if not msgs:
+        await message.answer("📭 មិនទាន់មានសារពី User នៅឡើយទេ។")
+        return
+
+    lines = []
+    for m in msgs:
+        badge = "🟢 Replied" if m["status"] == "replied" else "🟡 Open"
+        uname = f"@{m['username']}" if m.get("username") else m.get("full_name") or str(m["user_id"])
+        snippet = (m["message_text"] or "")[:80]
+        lines.append(
+            f"<b>#{m['id']}</b> {badge} | {uname} (<code>{m['user_id']}</code>)\n"
+            f"   📝 {snippet}"
+        )
+
+    await message.answer(
+        "💬 <b>សាររបស់ User ថ្មីៗ</b>\n\n"
+        + "\n".join(lines)
+        + "\n\n👉 ឆ្លើយតប៖ <code>/reply &lt;msg_id&gt; &lt;សារ&gt;</code>",
+        parse_mode="HTML",
+    )
+
+
+@router.message(Command("reply"))
+async def cmd_reply(message: Message, bot: Bot) -> None:
+    parts = (message.text or "").split(maxsplit=2)
+    if len(parts) < 3 or not parts[1].isdigit():
+        await message.answer(
+            "ទម្រង់ប្រើ៖ <code>/reply &lt;msg_id&gt; &lt;សារឆ្លើយតប&gt;</code>",
+            parse_mode="HTML",
+        )
+        return
+
+    msg_id = int(parts[1])
+    reply_text = parts[2].strip()
+    record = await get_user_message(msg_id)
+    if not record:
+        await message.answer(f"❌ រកមិនឃើញសារ #{msg_id} ទេ។")
+        return
+
+    try:
+        await bot.send_message(
+            chat_id=record["user_id"],
+            text=f"💬 <b>ការឆ្លើយតបពី Admin៖</b>\n\n{reply_text}",
+            parse_mode="HTML",
+        )
+    except Exception as e:
+        await message.answer(f"❌ មិនអាចផ្ញើទៅ User {record['user_id']} បានទេ៖ {e}")
+        return
+
+    await mark_message_replied(msg_id, reply_text)
+    await message.answer(
+        f"✅ បានឆ្លើយតបសារ #{msg_id} ទៅ <code>{record['user_id']}</code> រួចរាល់!",
+        parse_mode="HTML",
+    )
