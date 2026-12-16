@@ -1,5 +1,6 @@
 import logging
 from datetime import datetime, timezone
+from urllib.parse import quote
 from aiogram import Bot, F, Router
 from aiogram.filters import Command, CommandStart
 from aiogram.fsm.context import FSMContext
@@ -11,6 +12,7 @@ from aiogram.types import (
     KeyboardButton,
     Message,
     ReplyKeyboardMarkup,
+    URLInputFile,
     WebAppInfo,
 )
 
@@ -95,14 +97,41 @@ async def send_status_info(message: Message) -> None:
     )
 
 
+def get_qr_image_url() -> str | None:
+    payload = ACLEDA_LINK or ACLEDA_INFO
+    if not payload:
+        return None
+    return f"https://api.qrserver.com/v1/create-qr-code/?size=420x420&data={quote(payload, safe='')}"
+
+
+def build_faq_keyboard() -> InlineKeyboardMarkup:
+    return InlineKeyboardMarkup(
+        inline_keyboard=[
+            [
+                InlineKeyboardButton(text="💰 តម្លៃគម្រោង", callback_data="faq:price"),
+                InlineKeyboardButton(text="📱 របៀបបង់ & QR", callback_data="faq:pay"),
+            ],
+            [
+                InlineKeyboardButton(text="🔗 របៀបចូល Channel", callback_data="faq:channel"),
+                InlineKeyboardButton(text="⏳ ពិនិត្យសុពលភាព", callback_data="faq:status"),
+            ],
+            [
+                InlineKeyboardButton(text="👨‍💻 ទាក់ទង Admin", callback_data="faq:admin"),
+            ],
+        ]
+    )
+
+
 async def send_help_info(message: Message) -> None:
     await message.answer(
-        "❓ <b>ជំនួយ និងទំនាក់ទំនង</b>\n\n"
-        "• ចុច «💳 បង់ប្រាក់» ដើម្បីជ្រើសរើសគម្រោង និងផ្ញើវិក្កយបត្រ។\n"
+        "❓ <b>ជំនួយ និងសំណួរញឹកញាប់ (FAQ)</b>\n\n"
+        "• ចុច «💳 បង់ប្រាក់» ដើម្បីជ្រើសរើសគម្រោង ទទួល QR និងផ្ញើវិក្កយបត្រ។\n"
         "• ចុច «📊 ស្ថានភាព» ឬ /status ដើម្បីពិនិត្យថ្ងៃផុតកំណត់។\n"
-        "• ចុច «🎬 មើលរឿង» ដើម្បីមើលបញ្ជីរឿង និងព័ត៌មាន Channel។\n\n"
+        "• ចុច «🎬 មើលរឿង» ដើម្បីមើលបញ្ជីរឿង និងព័ត៌មាន Channel។\n"
+        "• អ្នកក៏អាចសរសេរសំណួរមកទីនេះផ្ទាល់បានដែរ!\n\n"
         f"📞 ទំនាក់ទំនង Admin៖ {ADMIN_CONTACT}",
         parse_mode="HTML",
+        reply_markup=build_faq_keyboard(),
     )
 
 
@@ -189,14 +218,27 @@ async def cb_select_plan(callback: CallbackQuery, state: FSMContext) -> None:
             ]
         )
 
-    await callback.message.answer(
+    caption = (
         f"📦 អ្នកបានជ្រើសរើស៖ <b>{plan['label']} (${plan['price']})</b>\n\n"
-        "🏦 សូមវេរប្រាក់ទៅ៖\n"
+        "🏦 សូមស្កេន QR ឬវេរប្រាក់ទៅ៖\n"
         f"{build_payment_methods_text()}\n\n"
-        "📸 បន្ទាប់មក សូមផ្ញើ <b>រូបភាពវិក្កយបត្រ (Screenshot)</b> មកក្នុង Chat នេះឥឡូវនេះ!",
-        parse_mode="HTML",
-        reply_markup=pay_kb,
+        "📸 បន្ទាប់មក សូមផ្ញើ <b>រូបភាពវិក្កយបត្រ (Screenshot)</b> មកក្នុង Chat នេះឥឡូវនេះ!"
     )
+    qr_url = get_qr_image_url()
+    if qr_url:
+        try:
+            await callback.message.answer_photo(
+                photo=URLInputFile(qr_url),
+                caption=caption,
+                parse_mode="HTML",
+                reply_markup=pay_kb,
+            )
+            await callback.answer()
+            return
+        except Exception as e:
+            logger.warning("Failed to send QR photo: %s", e)
+
+    await callback.message.answer(caption, parse_mode="HTML", reply_markup=pay_kb)
     await callback.answer()
 
 
@@ -269,3 +311,60 @@ async def menu_status(message: Message) -> None:
 @router.message(F.text == "❓ ជំនួយ")
 async def menu_help(message: Message) -> None:
     await send_help_info(message)
+
+
+@router.callback_query(F.data.startswith("faq:"))
+async def cb_faq(callback: CallbackQuery) -> None:
+    topic = callback.data.split(":", 1)[1]
+    answers = {
+        "price": (
+            "💰 <b>តម្លៃគម្រោង VIP</b>\n"
+            + "\n".join(f"• {info['label']} — <b>${info['price']}</b>" for info in PLANS.values())
+        ),
+        "pay": (
+            "📱 <b>របៀបបង់ប្រាក់ និងស្កេន QR</b>\n"
+            "1. ចុច «💳 បង់ប្រាក់» រួចរើសគម្រោង\n"
+            "2. ស្កេន QR Code ឬវេរតាមគណនីដែល Bot ផ្ញើជូន\n"
+            "3. ផ្ញើរូបភាពវិក្កយបត្រ (Screenshot) មកក្នុង Chat នេះ ដើម្បីឱ្យ Admin អនុម័តភ្លាមៗ។"
+        ),
+        "channel": (
+            "🔗 <b>របៀបចូល Private Channel</b>\n"
+            "ក្រោយ Admin អនុម័តវិក្កយបត្រ Bot នឹងផ្ញើ Invite Link ផ្ទាល់ខ្លួនឱ្យអ្នក (ប្រើបាន ១ នាក់ និងមានសុពលភាព ២៤ ម៉ោង)។"
+        ),
+        "status": (
+            "⏳ <b>ការពិនិត្យសុពលភាព</b>\n"
+            "ចុច «📊 ស្ថានភាព» ឬវាយ /status ដើម្បីមើលថ្ងៃផុតកំណត់។ Bot ក៏ជូនដំណឹង ៣ ថ្ងៃមុនផុតកំណត់ផងដែរ។"
+        ),
+        "admin": f"👨‍💻 សូមទំនាក់ទំនង Admin ដោយផ្ទាល់តាម៖ {ADMIN_CONTACT}",
+    }
+    text = answers.get(topic, "សូមជ្រើសរើសប្រធានបទខាងក្រោម៖")
+    await callback.message.answer(text, parse_mode="HTML")
+    await callback.answer()
+
+
+@router.message(F.text)
+async def handle_user_question(message: Message, state: FSMContext) -> None:
+    q = (message.text or "").lower()
+    if any(k in q for k in ("តម្លៃ", "ប៉ុន្មាន", "price", "plan", "ខែ", "ឆ្នាំ")):
+        await message.answer(
+            "💰 <b>តម្លៃគម្រោង VIP</b>\n"
+            + "\n".join(f"• {info['label']} — <b>${info['price']}</b>" for info in PLANS.values())
+            + "\n\nចុច «💳 បង់ប្រាក់» ដើម្បីទទួល QR Code បង់ប្រាក់!",
+            parse_mode="HTML",
+        )
+    elif any(k in q for k in ("qr", "បង់", "pay", "aba", "acleda", "wing", "khqr", "វេរ")):
+        await menu_payment(message, state)
+    elif any(k in q for k in ("link", "channel", "ចូល", "រឿង", "មើល")):
+        await message.answer(
+            "🔗 ក្រោយបង់ប្រាក់ និង Admin អនុម័តរួច Bot នឹងផ្ញើ Invite Link ចូល Private Channel ជូនអ្នកដោយស្វ័យប្រវត្តិ។\n"
+            "ចុច «🎬 មើលរឿង» ឬ «📊 ស្ថានភាព» ដើម្បីពិនិត្យសិទ្ធិរបស់អ្នក!"
+        )
+    elif any(k in q for k in ("status", "ស្ថានភាព", "ផុត", "ថ្ងៃ")):
+        await send_status_info(message)
+    else:
+        await message.answer(
+            "🤖 អរគុណសម្រាប់សំណួររបស់អ្នក!\n"
+            "សូមជ្រើសរើសប្រធានបទខាងក្រោម ឬទំនាក់ទំនង Admin ដោយផ្ទាល់៖ "
+            f"{ADMIN_CONTACT}",
+            reply_markup=build_faq_keyboard(),
+        )

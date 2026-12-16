@@ -1,6 +1,7 @@
 import html
 import sys
 from pathlib import Path
+from urllib.parse import quote
 
 ROOT_DIR = str(Path(__file__).resolve().parent.parent)
 if ROOT_DIR not in sys.path:
@@ -96,6 +97,12 @@ async def web_view() -> HTMLResponse:
     if ACLEDA_LINK.startswith(("http://", "https://")):
         safe_link = html.escape(ACLEDA_LINK, quote=True)
         acleda_btn = f'<a class="btn" href="{safe_link}" target="_blank" rel="noopener">💳 បើក ACLEDA / KHQR</a>'
+
+    qr_payload = ACLEDA_LINK or ACLEDA_INFO
+    qr_html = ""
+    if qr_payload:
+        qr_img = f"https://api.qrserver.com/v1/create-qr-code/?size=220x220&data={quote(qr_payload, safe='')}"
+        qr_html = f'<div style="margin-top:12px;"><img src="{qr_img}" alt="QR Payment" style="width:180px;height:180px;border-radius:10px;background:#fff;padding:6px;" /></div>'
 
     bot_url = f"https://t.me/{html.escape(BOT_USERNAME, quote=True)}" if BOT_USERNAME else ""
     bot_btn = (
@@ -205,6 +212,7 @@ async def web_view() -> HTMLResponse:
     <h2>💳 ព័ត៌មានបង់ប្រាក់</h2>
     <div class="card">
       <ul>{payment_list}</ul>
+      {qr_html}
       <p class="muted" style="margin: 10px 0 0;">
         ក្រោយផ្ទេរប្រាក់ សូមផ្ញើវិក្កយបត្រក្នុង Telegram Bot (ចុច «💳 បង់ប្រាក់») ឬទំនាក់ទំនង Admin៖ <b>{html.escape(ADMIN_CONTACT)}</b>
       </p>
