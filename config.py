@@ -4,6 +4,7 @@ from dotenv import load_dotenv
 load_dotenv()
 
 BOT_TOKEN: str = os.getenv("BOT_TOKEN", "").strip()
+BOT_USERNAME: str = os.getenv("BOT_USERNAME", "sok_heng_bot").strip().lstrip("@")
 CHANNEL_ID: int = int(os.getenv("CHANNEL_ID", "0"))
 ADMIN_IDS: list[int] = [
     int(x.strip())

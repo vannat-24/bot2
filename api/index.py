@@ -17,6 +17,7 @@ from config import (
     ACLEDA_LINK,
     ADMIN_CONTACT,
     BOT_TOKEN,
+    BOT_USERNAME,
     CRON_SECRET,
     PLANS,
     WEBHOOK_SECRET,
@@ -95,6 +96,13 @@ async def web_view() -> HTMLResponse:
     if ACLEDA_LINK.startswith(("http://", "https://")):
         safe_link = html.escape(ACLEDA_LINK, quote=True)
         acleda_btn = f'<a class="btn" href="{safe_link}" target="_blank" rel="noopener">💳 បើក ACLEDA / KHQR</a>'
+
+    bot_url = f"https://t.me/{html.escape(BOT_USERNAME, quote=True)}" if BOT_USERNAME else ""
+    bot_btn = (
+        f'<a class="btn" href="{bot_url}" target="_blank" rel="noopener">🤖 បើក Telegram Bot (@{html.escape(BOT_USERNAME)})</a>'
+        if bot_url
+        else ""
+    )
 
     page = f"""<!DOCTYPE html>
 <html lang="km">
@@ -201,6 +209,7 @@ async def web_view() -> HTMLResponse:
         ក្រោយផ្ទេរប្រាក់ សូមផ្ញើវិក្កយបត្រក្នុង Telegram Bot (ចុច «💳 បង់ប្រាក់») ឬទំនាក់ទំនង Admin៖ <b>{html.escape(ADMIN_CONTACT)}</b>
       </p>
       <div class="actions">
+        {bot_btn}
         {acleda_btn}
         <button class="btn btn-secondary" onclick="if (window.Telegram && Telegram.WebApp) Telegram.WebApp.close();">បិទ Web View</button>
       </div>
