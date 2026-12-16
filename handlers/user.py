@@ -11,9 +11,10 @@ from aiogram.types import (
     KeyboardButton,
     Message,
     ReplyKeyboardMarkup,
+    WebAppInfo,
 )
 
-from config import ABA_INFO, ACLEDA_INFO, ACLEDA_LINK, ADMIN_CONTACT, ADMIN_IDS, PLANS, WING_INFO
+from config import ABA_INFO, ACLEDA_INFO, ACLEDA_LINK, ADMIN_CONTACT, ADMIN_IDS, PLANS, WEBAPP_URL, WING_INFO
 from database import (
     create_pending_payment,
     get_all_stories,
@@ -33,6 +34,11 @@ MAIN_MENU = ReplyKeyboardMarkup(
     keyboard=[
         [KeyboardButton(text="🎬 មើលរឿង"), KeyboardButton(text="💳 បង់ប្រាក់")],
         [KeyboardButton(text="📊 ស្ថានភាព"), KeyboardButton(text="❓ ជំនួយ")],
+        *(
+            [[KeyboardButton(text="🌐 Web View", web_app=WebAppInfo(url=WEBAPP_URL))]]
+            if WEBAPP_URL.startswith("https://")
+            else []
+        ),
     ],
     resize_keyboard=True,
 )
