@@ -1,0 +1,32 @@
+services:
+  - type: worker
+    name: heng-telegram-bot
+    runtime: python
+    plan: starter
+    buildCommand: pip install -r requirements.txt
+    startCommand: python main.py
+    disk:
+      name: bot-data
+      mountPath: /var/data
+      sizeGB: 1
+    envVars:
+      - key: PYTHON_VERSION
+        value: "3.11.9"
+      - key: DB_PATH
+        value: "/var/data/story_bot.db"
+      - key: BOT_TOKEN
+        sync: false
+      - key: CHANNEL_ID
+        sync: false
+      - key: ADMIN_IDS
+        sync: false
+      - key: ADMIN_CONTACT
+        sync: false
+      - key: ACLEDA_INFO
+        sync: false
+      - key: ACLEDA_LINK
+        sync: false
+      - key: ABA_INFO
+        sync: false
+      - key: WING_INFO
+        sync: false

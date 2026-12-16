@@ -1,3 +1,4 @@
+import os
 from datetime import datetime, timedelta, timezone
 import aiosqlite
 from config import DB_PATH
@@ -8,6 +9,9 @@ def utc_now() -> datetime:
 
 
 async def init_db() -> None:
+    db_dir = os.path.dirname(DB_PATH)
+    if db_dir:
+        os.makedirs(db_dir, exist_ok=True)
     async with aiosqlite.connect(DB_PATH) as db:
         await db.execute(
             """

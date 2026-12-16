@@ -1,5 +1,6 @@
 import asyncio
 import logging
+import os
 from aiogram import Bot, Dispatcher
 from aiogram.fsm.storage.memory import MemoryStorage
 
@@ -9,6 +10,30 @@ from handlers import admin, user
 from scheduler import run_scheduler
 
 
+async def start_health_server() -> asyncio.AbstractServer | None:
+    port_str = os.getenv("PORT")
+    if not port_str:
+        return None
+
+    async def handle_client(
+        reader: asyncio.StreamReader, writer: asyncio.StreamWriter
+    ) -> None:
+        try:
+            await reader.read(1024)
+            writer.write(
+                b"HTTP/1.1 200 OK\r\nContent-Type: text/plain\r\nContent-Length: 2\r\n\r\nOK"
+            )
+            await writer.drain()
+        except Exception:
+            pass
+        finally:
+            writer.close()
+
+    server = await asyncio.start_server(handle_client, "0.0.0.0", int(port_str))
+    logging.info("Health server listening on port %s", port_str)
+    return server
+
+
 async def main() -> None:
     logging.basicConfig(
         level=logging.INFO,
@@ -16,7 +41,7 @@ async def main() -> None:
     )
 
     if not BOT_TOKEN or BOT_TOKEN == "YOUR_BOT_TOKEN_HERE":
-        raise ValueError("សូមដាក់ BOT_TOKEN ពិតប្រាកដនៅក្នុង file .env")
+        raise ValueError("សូមដាក់ BOT_TOKEN ពិតប្រាកដនៅក្នុង file .env ឬ Environment Variables")
 
     await init_db()
 
@@ -25,6 +50,7 @@ async def main() -> None:
     dp.include_router(admin.router)
     dp.include_router(user.router)
 
+    health_server = await start_health_server()
     scheduler_task = asyncio.create_task(run_scheduler(bot))
     try:
         logging.info("Bot is starting...")
@@ -32,6 +58,9 @@ async def main() -> None:
     finally:
         scheduler_task.cancel()
         await asyncio.gather(scheduler_task, return_exceptions=True)
+        if health_server is not None:
+            health_server.close()
+            await health_server.wait_closed()
         await bot.session.close()
 
 
