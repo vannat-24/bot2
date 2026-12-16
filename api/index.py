@@ -30,12 +30,14 @@ from database import (
     add_story,
     delete_auto_reply,
     get_all_stories,
+    get_setting,
     get_stats,
     get_user_message,
     init_db,
     list_auto_replies,
     list_recent_messages,
     mark_message_replied,
+    set_setting,
 )
 from fsm_storage import DatabaseStorage
 from handlers import admin, user
@@ -59,6 +61,14 @@ class StoryIn(BaseModel):
     description: str = ""
 
 
+class SettingsIn(BaseModel):
+    bot_token: str | None = None
+    bot_username: str | None = None
+    gemini_api_key: str | None = None
+    ai_enabled: str | None = None
+    ai_system_prompt: str | None = None
+
+
 async def _ensure_db() -> None:
     global _db_initialized
     if not _db_initialized:
@@ -71,10 +81,11 @@ def _require_admin_secret(x_admin_secret: str | None) -> None:
         raise HTTPException(status_code=403, detail="Invalid admin secret")
 
 
-def _build_bot_dp() -> tuple[Bot, Dispatcher]:
-    if not BOT_TOKEN or BOT_TOKEN == "YOUR_BOT_TOKEN_HERE":
+async def _build_bot_dp() -> tuple[Bot, Dispatcher]:
+    token = (await get_setting("bot_token", "")).strip() or BOT_TOKEN
+    if not token or token == "YOUR_BOT_TOKEN_HERE":
         raise HTTPException(status_code=500, detail="BOT_TOKEN is not configured")
-    bot = Bot(token=BOT_TOKEN)
+    bot = Bot(token=token)
     dp = Dispatcher(storage=DatabaseStorage())
     dp.include_router(admin.router)
     dp.include_router(user.router)
@@ -383,6 +394,7 @@ async def web_view() -> HTMLResponse:
       <button class="tab-btn" onclick="switchTab('autoreply', this)">🤖 Auto-Reply</button>
       <button class="tab-btn" onclick="switchTab('messages', this)">💬 គ្រប់គ្រងសារ</button>
       <button class="tab-btn" onclick="switchTab('stories', this)">📚 បញ្ជីរឿង</button>
+      <button class="tab-btn" onclick="switchTab('settings', this)">⚙️ Token &amp; AI</button>
     </div>
 
     <div id="tab-home" class="panel active">
@@ -451,6 +463,30 @@ async def web_view() -> HTMLResponse:
         <div id="stories-list">{stories_html}</div>
       </div>
     </div>
+
+    <div id="tab-settings" class="panel">
+      <div class="card">
+        <h2>⚙️ រក្សាទុក Telegram Token &amp; AI Reply (Gemini)</h2>
+        <p class="item-sub" style="margin-bottom:12px;">
+          ត្រូវបញ្ចូល Admin Secret នៅ Tab Auto-Reply ជាមុនសិន។ ប្រអប់ Token / API Key អាចទុកទទេបើមិនចង់ប្តូរ។
+        </p>
+        <div class="form-row">
+          <input id="set-bot-token" type="password" placeholder="Telegram BOT_TOKEN (ស្ថានភាព៖ ពិនិត្យ...)" />
+          <input id="set-bot-username" placeholder="Bot Username (ឧ. sok_heng_bot)" />
+          <input id="set-gemini-key" type="password" placeholder="Gemini API Key (សម្រាប់ AI Reply)" />
+          <select id="set-ai-enabled" style="width:100%;background:var(--surface);color:var(--text);border:1px solid var(--border);border-radius:10px;padding:10px 12px;">
+            <option value="1">🤖 AI Reply: បើក (ON)</option>
+            <option value="0">🤖 AI Reply: បិទ (OFF)</option>
+          </select>
+          <textarea id="set-ai-prompt" rows="3" placeholder="AI System Prompt (ស្រេចចិត្ត — ការណែនាំរបៀបឱ្យ AI ឆ្លើយតប)..."></textarea>
+        </div>
+        <div class="actions">
+          <button class="btn" onclick="saveSettings()">💾 Save Token &amp; AI Settings</button>
+          <button class="btn btn-outline" onclick="registerWebhookNow()">🔗 Set Webhook Now</button>
+        </div>
+        <div id="set-status" class="item-sub" style="margin-top:10px;"></div>
+      </div>
+    </div>
   </div>
 
   <script>
@@ -474,6 +510,7 @@ async def web_view() -> HTMLResponse:
       btn.classList.add('active');
       if (name === 'autoreply' && getSecret()) loadAutoReplies();
       if (name === 'messages' && getSecret()) loadMessages();
+      if (name === 'settings' && getSecret()) loadSettings();
     }}
 
     function esc(s) {{
@@ -560,6 +597,52 @@ async def web_view() -> HTMLResponse:
       else alert('មិនអាចផ្ញើសារបានទេ');
     }}
 
+    async function loadSettings() {{
+      const s = getSecret();
+      if (!s) return;
+      const res = await fetch('/api/admin/settings', {{ headers: {{ 'X-Admin-Secret': s }} }});
+      const st = document.getElementById('set-status');
+      if (!res.ok) {{ st.textContent = '❌ Admin Secret មិនត្រឹមត្រូវទេ។'; return; }}
+      const d = await res.json();
+      document.getElementById('set-bot-token').placeholder = d.bot_token_configured ? 'Telegram BOT_TOKEN (បានរក្សាទុក: ' + d.bot_token_masked + ')' : 'Telegram BOT_TOKEN (មិនទាន់ដាក់)';
+      document.getElementById('set-bot-username').value = d.bot_username || '';
+      document.getElementById('set-gemini-key').placeholder = d.gemini_configured ? 'Gemini API Key (បានរក្សាទុក: ' + d.gemini_masked + ')' : 'Gemini API Key (មិនទាន់ដាក់)';
+      document.getElementById('set-ai-enabled').value = d.ai_enabled || '1';
+      document.getElementById('set-ai-prompt').value = d.ai_system_prompt || '';
+      st.textContent = d.gemini_configured ? '✅ AI Reply រួចរាល់!' : '⚠️ សូមបញ្ចូល Gemini API Key ដើម្បីបើក AI Reply។';
+    }}
+
+    async function saveSettings() {{
+      const s = getSecret();
+      if (!s) return alert('សូមបញ្ចូល Admin Secret នៅ Tab Auto-Reply ជាមុនសិន');
+      const payload = {{
+        bot_token: document.getElementById('set-bot-token').value.trim() || null,
+        bot_username: document.getElementById('set-bot-username').value.trim() || null,
+        gemini_api_key: document.getElementById('set-gemini-key').value.trim() || null,
+        ai_enabled: document.getElementById('set-ai-enabled').value,
+        ai_system_prompt: document.getElementById('set-ai-prompt').value.trim()
+      }};
+      const res = await fetch('/api/admin/settings', {{
+        method: 'POST',
+        headers: {{ 'Content-Type': 'application/json', 'X-Admin-Secret': s }},
+        body: JSON.stringify(payload)
+      }});
+      if (res.ok) {{
+        document.getElementById('set-bot-token').value = '';
+        document.getElementById('set-gemini-key').value = '';
+        document.getElementById('set-status').textContent = '✅ បានរក្សាទុក Token & AI Settings រួចរាល់!';
+        loadSettings();
+      }} else alert('❌ មិនអាចរក្សាទុកបានទេ');
+    }}
+
+    async function registerWebhookNow() {{
+      const s = getSecret();
+      if (!s) return alert('សូមបញ្ចូល Admin Secret ជាមុនសិន');
+      const res = await fetch('/api/set-webhook?secret=' + encodeURIComponent(s));
+      const d = await res.json();
+      document.getElementById('set-status').textContent = res.ok ? ('✅ Webhook: ' + d.webhook_url) : '❌ Set Webhook បរាជ័យ';
+    }}
+
     if (window.Telegram && window.Telegram.WebApp) {{
       Telegram.WebApp.ready();
       Telegram.WebApp.expand();
@@ -627,7 +710,7 @@ async def api_reply_message(
     if not record:
         raise HTTPException(status_code=404, detail="Message not found")
 
-    bot, _ = _build_bot_dp()
+    bot, _ = await _build_bot_dp()
     try:
         await bot.send_message(
             chat_id=record["user_id"],
@@ -652,6 +735,49 @@ async def api_add_story(
     return {"ok": True, "id": story_id}
 
 
+def _mask_secret(val: str) -> str:
+    if len(val) <= 6:
+        return "••••"
+    return "••••" + val[-4:]
+
+
+@app.get("/api/admin/settings")
+async def api_get_settings(x_admin_secret: str | None = Header(default=None)) -> dict:
+    _require_admin_secret(x_admin_secret)
+    await _ensure_db()
+    bot_token = (await get_setting("bot_token", "")).strip() or BOT_TOKEN
+    gemini_key = (await get_setting("gemini_api_key", "")).strip()
+    return {
+        "bot_token_configured": bool(bot_token),
+        "bot_token_masked": _mask_secret(bot_token) if bot_token else "",
+        "bot_username": (await get_setting("bot_username", "")).strip() or BOT_USERNAME,
+        "gemini_configured": bool(gemini_key),
+        "gemini_masked": _mask_secret(gemini_key) if gemini_key else "",
+        "ai_enabled": await get_setting("ai_enabled", "1"),
+        "ai_system_prompt": await get_setting("ai_system_prompt", ""),
+    }
+
+
+@app.post("/api/admin/settings")
+async def api_save_settings(
+    payload: SettingsIn,
+    x_admin_secret: str | None = Header(default=None),
+) -> dict:
+    _require_admin_secret(x_admin_secret)
+    await _ensure_db()
+    if payload.bot_token:
+        await set_setting("bot_token", payload.bot_token.strip())
+    if payload.bot_username is not None:
+        await set_setting("bot_username", payload.bot_username.strip().lstrip("@"))
+    if payload.gemini_api_key:
+        await set_setting("gemini_api_key", payload.gemini_api_key.strip())
+    if payload.ai_enabled in ("0", "1"):
+        await set_setting("ai_enabled", payload.ai_enabled)
+    if payload.ai_system_prompt is not None:
+        await set_setting("ai_system_prompt", payload.ai_system_prompt.strip())
+    return {"ok": True}
+
+
 @app.post("/api/webhook")
 async def telegram_webhook(
     request: Request,
@@ -664,7 +790,7 @@ async def telegram_webhook(
     payload = await request.json()
     update = Update.model_validate(payload)
 
-    bot, dp = _build_bot_dp()
+    bot, dp = await _build_bot_dp()
     try:
         await dp.feed_update(bot, update)
     finally:
@@ -684,7 +810,7 @@ async def cron_job(
             raise HTTPException(status_code=403, detail="Invalid cron secret")
 
     await _ensure_db()
-    bot, _ = _build_bot_dp()
+    bot, _ = await _build_bot_dp()
     try:
         expired_count = await run_expired_check(bot)
         reminded_count = await run_reminders_check(bot)
@@ -710,7 +836,7 @@ async def register_webhook(
     proto = request.headers.get("x-forwarded-proto", "https")
     webhook_url = f"{proto}://{host}/api/webhook"
 
-    bot, _ = _build_bot_dp()
+    bot, _ = await _build_bot_dp()
     try:
         await bot.set_webhook(
             url=webhook_url,

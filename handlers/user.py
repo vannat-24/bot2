@@ -16,6 +16,7 @@ from aiogram.types import (
     WebAppInfo,
 )
 
+from ai_reply import generate_ai_reply
 from config import ABA_INFO, ACLEDA_INFO, ACLEDA_LINK, ADMIN_CONTACT, ADMIN_IDS, PLANS, WEBAPP_URL, WING_INFO
 from database import (
     create_pending_payment,
@@ -360,6 +361,13 @@ async def handle_user_question(message: Message, state: FSMContext, bot: Bot) ->
         await message.answer(custom_reply)
         if msg_id:
             await mark_message_replied(msg_id, custom_reply)
+        return
+
+    ai_text = await generate_ai_reply(text, user.full_name if user else "")
+    if ai_text:
+        await message.answer(ai_text)
+        if msg_id:
+            await mark_message_replied(msg_id, f"[AI] {ai_text}")
         return
 
     q = text.lower()
