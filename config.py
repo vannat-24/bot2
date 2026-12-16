@@ -11,6 +11,10 @@ ADMIN_IDS: list[int] = [
     if x.strip().lstrip("-").isdigit()
 ]
 DB_PATH: str = os.getenv("DB_PATH", "story_bot.db").strip()
+DATABASE_URL: str = os.getenv("DATABASE_URL", "").strip()
+
+WEBHOOK_SECRET: str = os.getenv("WEBHOOK_SECRET", "").strip()
+CRON_SECRET: str = os.getenv("CRON_SECRET", "").strip()
 
 ADMIN_CONTACT: str = os.getenv("ADMIN_CONTACT", "@admin").strip()
 ACLEDA_INFO: str = os.getenv("ACLEDA_INFO", "").strip()

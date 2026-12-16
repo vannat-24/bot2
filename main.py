@@ -2,10 +2,10 @@ import asyncio
 import logging
 import os
 from aiogram import Bot, Dispatcher
-from aiogram.fsm.storage.memory import MemoryStorage
 
 from config import BOT_TOKEN
 from database import init_db
+from fsm_storage import DatabaseStorage
 from handlers import admin, user
 from scheduler import run_scheduler
 
@@ -46,7 +46,7 @@ async def main() -> None:
     await init_db()
 
     bot = Bot(token=BOT_TOKEN)
-    dp = Dispatcher(storage=MemoryStorage())
+    dp = Dispatcher(storage=DatabaseStorage())
     dp.include_router(admin.router)
     dp.include_router(user.router)
 
