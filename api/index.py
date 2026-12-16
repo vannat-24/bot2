@@ -92,12 +92,6 @@ async def _build_bot() -> Bot:
     return Bot(token=token)
 
 
-@app.get("/")
-@app.get("/health")
-async def health() -> dict[str, str]:
-    return {"status": "ok"}
-
-
 @app.get("/api/admin/replies")
 async def api_list_replies(x_admin_secret: str | None = Header(default=None)) -> dict:
     _require_admin_secret(x_admin_secret)
