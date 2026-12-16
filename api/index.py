@@ -46,6 +46,10 @@ from scheduler import run_expired_check, run_reminders_check
 app = FastAPI(title="VIP Story Bot — Telegram Launcher & Auto-Reply Dashboard")
 _db_initialized = False
 
+dp = Dispatcher(storage=DatabaseStorage())
+dp.include_router(admin.router)
+dp.include_router(user.router)
+
 
 class AutoReplyIn(BaseModel):
     keyword: str
@@ -81,15 +85,11 @@ def _require_admin_secret(x_admin_secret: str | None) -> None:
         raise HTTPException(status_code=403, detail="Invalid admin secret")
 
 
-async def _build_bot_dp() -> tuple[Bot, Dispatcher]:
+async def _build_bot() -> Bot:
     token = (await get_setting("bot_token", "")).strip() or BOT_TOKEN
     if not token or token == "YOUR_BOT_TOKEN_HERE":
         raise HTTPException(status_code=500, detail="BOT_TOKEN is not configured")
-    bot = Bot(token=token)
-    dp = Dispatcher(storage=DatabaseStorage())
-    dp.include_router(admin.router)
-    dp.include_router(user.router)
-    return bot, dp
+    return Bot(token=token)
 
 
 @app.get("/", response_class=HTMLResponse)
@@ -710,7 +710,7 @@ async def api_reply_message(
     if not record:
         raise HTTPException(status_code=404, detail="Message not found")
 
-    bot, _ = await _build_bot_dp()
+    bot = await _build_bot()
     try:
         await bot.send_message(
             chat_id=record["user_id"],
@@ -790,7 +790,7 @@ async def telegram_webhook(
     payload = await request.json()
     update = Update.model_validate(payload)
 
-    bot, dp = await _build_bot_dp()
+    bot = await _build_bot()
     try:
         await dp.feed_update(bot, update)
     finally:
@@ -810,7 +810,7 @@ async def cron_job(
             raise HTTPException(status_code=403, detail="Invalid cron secret")
 
     await _ensure_db()
-    bot, _ = await _build_bot_dp()
+    bot = await _build_bot()
     try:
         expired_count = await run_expired_check(bot)
         reminded_count = await run_reminders_check(bot)
@@ -836,7 +836,7 @@ async def register_webhook(
     proto = request.headers.get("x-forwarded-proto", "https")
     webhook_url = f"{proto}://{host}/api/webhook"
 
-    bot, _ = await _build_bot_dp()
+    bot = await _build_bot()
     try:
         await bot.set_webhook(
             url=webhook_url,
