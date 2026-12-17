@@ -14,12 +14,24 @@ def utc_now() -> datetime:
     return datetime.now(timezone.utc)
 
 
+def _normalize_pg_dsn(raw_dsn: str) -> str:
+    """Clean common copy-paste prefixes or quotes from a Postgres DSN."""
+    dsn = raw_dsn.strip()
+    if dsn.startswith("DATABASE_URL="):
+        dsn = dsn[len("DATABASE_URL=") :].strip()
+    if dsn.startswith("psql "):
+        dsn = dsn[len("psql ") :].strip()
+    if len(dsn) >= 2 and dsn[0] == dsn[-1] and dsn[0] in ("'", '"'):
+        dsn = dsn[1:-1].strip()
+    if dsn.startswith("postgres://"):
+        dsn = "postgresql://" + dsn[len("postgres://") :]
+    return dsn
+
+
 async def _get_pg_pool() -> asyncpg.Pool:
     global _pg_pool
     if _pg_pool is None:
-        dsn = DATABASE_URL
-        if dsn.startswith("postgres://"):
-            dsn = "postgresql://" + dsn[len("postgres://") :]
+        dsn = _normalize_pg_dsn(DATABASE_URL)
         _pg_pool = await asyncpg.create_pool(dsn=dsn, min_size=1, max_size=5)
     return _pg_pool
 

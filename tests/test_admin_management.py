@@ -95,6 +95,20 @@ class AdminManagementTests(unittest.IsolatedAsyncioTestCase):
         fake_bot.set_webhook.assert_awaited_once()
         fake_bot.session.close.assert_awaited_once()
 
+    def test_normalize_pg_dsn(self) -> None:
+        self.assertEqual(
+            database._normalize_pg_dsn("psql 'postgresql://u:p@h/db?sslmode=require'"),
+            "postgresql://u:p@h/db?sslmode=require",
+        )
+        self.assertEqual(
+            database._normalize_pg_dsn('DATABASE_URL="postgres://u:p@h/db"'),
+            "postgresql://u:p@h/db",
+        )
+        self.assertEqual(
+            database._normalize_pg_dsn("  'postgresql://u:p@h/db'  "),
+            "postgresql://u:p@h/db",
+        )
+
 
 if __name__ == "__main__":
     unittest.main()
