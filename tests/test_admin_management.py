@@ -2,7 +2,7 @@ import os
 import tempfile
 import unittest
 from types import SimpleNamespace
-from unittest.mock import patch
+from unittest.mock import AsyncMock, patch
 
 import config
 import database
@@ -66,6 +66,34 @@ class AdminManagementTests(unittest.IsolatedAsyncioTestCase):
                 await vercel_api._ensure_db()
 
         self.assertEqual(error.exception.status_code, 500)
+
+    async def test_set_webhook_initializes_fresh_database(self) -> None:
+        fresh_db_path = os.path.join(self.temp_dir.name, "fresh_webhook.db")
+        fake_bot = SimpleNamespace(
+            set_webhook=AsyncMock(),
+            session=SimpleNamespace(close=AsyncMock()),
+        )
+        fake_request = SimpleNamespace(
+            headers={"x-forwarded-host": "example.vercel.app", "x-forwarded-proto": "https"}
+        )
+
+        with (
+            patch.object(database, "DB_PATH", fresh_db_path),
+            patch.object(vercel_api, "_db_initialized", False),
+            patch.object(vercel_api, "SUPER_ADMIN_IDS", [101]),
+            patch.object(vercel_api, "CRON_SECRET", "test-cron"),
+            patch.object(vercel_api, "WEBHOOK_SECRET", "test-webhook"),
+            patch.object(vercel_api, "BOT_TOKEN", "123:test-token"),
+            patch.object(vercel_api, "Bot", return_value=fake_bot),
+        ):
+            result = await vercel_api.register_webhook(fake_request, secret="test-cron")
+
+        self.assertEqual(
+            result,
+            {"ok": True, "webhook_url": "https://example.vercel.app/api/webhook"},
+        )
+        fake_bot.set_webhook.assert_awaited_once()
+        fake_bot.session.close.assert_awaited_once()
 
 
 if __name__ == "__main__":

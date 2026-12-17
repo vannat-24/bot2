@@ -274,6 +274,7 @@ async def register_webhook(
     if CRON_SECRET and secret != CRON_SECRET:
         raise HTTPException(status_code=403, detail="Invalid secret")
 
+    await _ensure_db()
     host = request.headers.get("x-forwarded-host") or request.headers.get("host")
     proto = request.headers.get("x-forwarded-proto", "https")
     webhook_url = f"{proto}://{host}/api/webhook"
