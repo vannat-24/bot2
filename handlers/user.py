@@ -1,3 +1,4 @@
+import html
 import logging
 from datetime import datetime, timezone
 from urllib.parse import quote
@@ -25,6 +26,7 @@ from database import (
     get_all_stories,
     get_admin_ids,
     get_subscription,
+    list_user_payments,
     log_user_message,
     mark_message_replied,
     upsert_user,
@@ -287,10 +289,11 @@ async def handle_payment_screenshot(message: Message, state: FSMContext, bot: Bo
     )
 
     plan = PLANS[plan_code]
-    username_str = f"@{user.username}" if user.username else "គ្មាន Username"
+    username_str = f"@{html.escape(user.username)}" if user.username else "គ្មាន Username"
+    safe_name = html.escape(user.full_name or str(user.id))
     caption = (
         f"🧾 <b>សំណើបង់ប្រាក់ថ្មី #{payment_id}</b>\n"
-        f"👤 User: {user.full_name} ({username_str})\n"
+        f"👤 User: {safe_name} ({username_str})\n"
         f"🆔 User ID: <code>{user.id}</code>\n"
         f"📦 គម្រោង: <b>{plan_code}</b> ({plan['label']} — {format_price(plan['price'])})"
     )
@@ -326,6 +329,25 @@ async def handle_payment_screenshot(message: Message, state: FSMContext, bot: Bo
 @router.message(F.text == "📊 ស្ថានភាព")
 async def menu_status(message: Message) -> None:
     await send_status_info(message)
+
+
+@router.message(Command("history"))
+async def cmd_history(message: Message) -> None:
+    if not message.from_user:
+        return
+    payments = await list_user_payments(message.from_user.id, limit=10)
+    if not payments:
+        await message.answer("📭 អ្នកមិនទាន់មានប្រវត្តិបង់ប្រាក់នៅឡើយទេ។")
+        return
+
+    lines = [
+        f"• #{p['id']} — <code>{p['plan']}</code> ({format_price(p['amount'])}) | <code>{p['created_at'][:10]}</code>"
+        for p in payments
+    ]
+    await message.answer(
+        "🧾 <b>ប្រវត្តិបង់ប្រាក់របស់អ្នក</b>\n\n" + "\n".join(lines),
+        parse_mode="HTML",
+    )
 
 
 @router.message(Command("help"))
@@ -421,14 +443,16 @@ async def handle_user_question(message: Message, state: FSMContext, bot: Bot) ->
             reply_markup=build_faq_keyboard(),
         )
         if user:
-            uname = f"@{user.username}" if user.username else "គ្មាន Username"
+            uname = f"@{html.escape(user.username)}" if user.username else "គ្មាន Username"
+            safe_name = html.escape(user.full_name or str(user.id))
+            safe_text = html.escape(text)
             for admin_id in await get_admin_ids():
                 try:
                     await bot.send_message(
                         admin_id,
                         f"💬 <b>សារថ្មី #{msg_id}</b>\n"
-                        f"👤 {user.full_name} ({uname}) | <code>{user.id}</code>\n"
-                        f"📝 {text}\n\n"
+                        f"👤 {safe_name} ({uname}) | <code>{user.id}</code>\n"
+                        f"📝 {safe_text}\n\n"
                         f"👉 ឆ្លើយតប៖ <code>/reply {msg_id} សាររបស់អ្នក</code>",
                         parse_mode="HTML",
                     )

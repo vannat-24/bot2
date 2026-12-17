@@ -32,7 +32,10 @@ async def _get_pg_pool() -> asyncpg.Pool:
     global _pg_pool
     if _pg_pool is None:
         dsn = _normalize_pg_dsn(DATABASE_URL)
-        _pg_pool = await asyncpg.create_pool(dsn=dsn, min_size=1, max_size=5)
+        pool_kwargs: dict = {"dsn": dsn, "min_size": 0, "max_size": 3}
+        if "-pooler" in dsn:
+            pool_kwargs["statement_cache_size"] = 0
+        _pg_pool = await asyncpg.create_pool(**pool_kwargs)
     return _pg_pool
 
 
@@ -157,6 +160,71 @@ async def init_db() -> None:
                 )
                 """
             )
+            await conn.execute(
+                """
+                CREATE TABLE IF NOT EXISTS processed_updates (
+                    update_id BIGINT PRIMARY KEY,
+                    status TEXT NOT NULL DEFAULT 'processing',
+                    created_at TEXT NOT NULL,
+                    completed_at TEXT
+                )
+                """
+            )
+            await conn.execute(
+                """
+                CREATE TABLE IF NOT EXISTS channel_removal_queue (
+                    user_id BIGINT PRIMARY KEY,
+                    attempts INTEGER NOT NULL DEFAULT 0,
+                    last_error TEXT NOT NULL DEFAULT '',
+                    next_retry_at TEXT NOT NULL,
+                    created_at TEXT NOT NULL,
+                    updated_at TEXT NOT NULL
+                )
+                """
+            )
+            await conn.execute(
+                """
+                CREATE TABLE IF NOT EXISTS cron_locks (
+                    job_name TEXT PRIMARY KEY,
+                    locked_until TEXT NOT NULL,
+                    locked_by TEXT NOT NULL
+                )
+                """
+            )
+            await conn.execute(
+                """
+                CREATE TABLE IF NOT EXISTS admin_audit_logs (
+                    id SERIAL PRIMARY KEY,
+                    actor_id BIGINT NOT NULL,
+                    action_type TEXT NOT NULL,
+                    target_id TEXT NOT NULL,
+                    previous_value TEXT NOT NULL DEFAULT '',
+                    new_value TEXT NOT NULL DEFAULT '',
+                    result_status TEXT NOT NULL DEFAULT 'ok',
+                    created_at TEXT NOT NULL
+                )
+                """
+            )
+            await conn.execute(
+                """
+                CREATE TABLE IF NOT EXISTS error_logs (
+                    id SERIAL PRIMARY KEY,
+                    source TEXT NOT NULL,
+                    error_type TEXT NOT NULL,
+                    message TEXT NOT NULL,
+                    created_at TEXT NOT NULL
+                )
+                """
+            )
+            await conn.execute(
+                "CREATE INDEX IF NOT EXISTS idx_subscriptions_active_expires ON subscriptions (is_active, expires_at)"
+            )
+            await conn.execute(
+                "CREATE INDEX IF NOT EXISTS idx_pending_payments_status_created ON pending_payments (status, created_at)"
+            )
+            await conn.execute(
+                "CREATE INDEX IF NOT EXISTS idx_payments_user_created ON payments (user_id, created_at)"
+            )
         return
 
     db_dir = os.path.dirname(DB_PATH)
@@ -280,6 +348,71 @@ async def init_db() -> None:
             )
             """
         )
+        await db.execute(
+            """
+            CREATE TABLE IF NOT EXISTS processed_updates (
+                update_id INTEGER PRIMARY KEY,
+                status TEXT NOT NULL DEFAULT 'processing',
+                created_at TEXT NOT NULL,
+                completed_at TEXT
+            )
+            """
+        )
+        await db.execute(
+            """
+            CREATE TABLE IF NOT EXISTS channel_removal_queue (
+                user_id INTEGER PRIMARY KEY,
+                attempts INTEGER NOT NULL DEFAULT 0,
+                last_error TEXT NOT NULL DEFAULT '',
+                next_retry_at TEXT NOT NULL,
+                created_at TEXT NOT NULL,
+                updated_at TEXT NOT NULL
+            )
+            """
+        )
+        await db.execute(
+            """
+            CREATE TABLE IF NOT EXISTS cron_locks (
+                job_name TEXT PRIMARY KEY,
+                locked_until TEXT NOT NULL,
+                locked_by TEXT NOT NULL
+            )
+            """
+        )
+        await db.execute(
+            """
+            CREATE TABLE IF NOT EXISTS admin_audit_logs (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                actor_id INTEGER NOT NULL,
+                action_type TEXT NOT NULL,
+                target_id TEXT NOT NULL,
+                previous_value TEXT NOT NULL DEFAULT '',
+                new_value TEXT NOT NULL DEFAULT '',
+                result_status TEXT NOT NULL DEFAULT 'ok',
+                created_at TEXT NOT NULL
+            )
+            """
+        )
+        await db.execute(
+            """
+            CREATE TABLE IF NOT EXISTS error_logs (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                source TEXT NOT NULL,
+                error_type TEXT NOT NULL,
+                message TEXT NOT NULL,
+                created_at TEXT NOT NULL
+            )
+            """
+        )
+        await db.execute(
+            "CREATE INDEX IF NOT EXISTS idx_subscriptions_active_expires ON subscriptions (is_active, expires_at)"
+        )
+        await db.execute(
+            "CREATE INDEX IF NOT EXISTS idx_pending_payments_status_created ON pending_payments (status, created_at)"
+        )
+        await db.execute(
+            "CREATE INDEX IF NOT EXISTS idx_payments_user_created ON payments (user_id, created_at)"
+        )
         await db.commit()
 
 
@@ -333,35 +466,36 @@ async def grant_subscription(user_id: int, plan: str, days: int, price: float) -
     if USE_POSTGRES:
         pool = await _get_pg_pool()
         async with pool.acquire() as conn:
-            row = await conn.fetchrow(
-                "SELECT expires_at, is_active FROM subscriptions WHERE user_id = $1",
-                user_id,
-            )
-            if row and row["is_active"] == 1:
-                current_exp = datetime.fromisoformat(row["expires_at"])
-                base_time = current_exp if current_exp > now else now
-            else:
-                base_time = now
+            async with conn.transaction():
+                row = await conn.fetchrow(
+                    "SELECT expires_at, is_active FROM subscriptions WHERE user_id = $1 FOR UPDATE",
+                    user_id,
+                )
+                if row and row["is_active"] == 1:
+                    current_exp = datetime.fromisoformat(row["expires_at"])
+                    base_time = current_exp if current_exp > now else now
+                else:
+                    base_time = now
 
-            new_expires = base_time + timedelta(days=days)
-            await conn.execute(
-                """
-                INSERT INTO subscriptions (user_id, plan, price, started_at, expires_at, is_active, reminded_3d)
-                VALUES ($1, $2, $3, $4, $5, 1, 0)
-                ON CONFLICT(user_id) DO UPDATE SET
-                    plan = EXCLUDED.plan,
-                    price = EXCLUDED.price,
-                    started_at = EXCLUDED.started_at,
-                    expires_at = EXCLUDED.expires_at,
-                    is_active = 1,
-                    reminded_3d = 0
-                """,
-                user_id, plan, price, now.isoformat(), new_expires.isoformat(),
-            )
-            await conn.execute(
-                "INSERT INTO payments (user_id, plan, amount, created_at) VALUES ($1, $2, $3, $4)",
-                user_id, plan, price, now.isoformat(),
-            )
+                new_expires = base_time + timedelta(days=days)
+                await conn.execute(
+                    """
+                    INSERT INTO subscriptions (user_id, plan, price, started_at, expires_at, is_active, reminded_3d)
+                    VALUES ($1, $2, $3, $4, $5, 1, 0)
+                    ON CONFLICT(user_id) DO UPDATE SET
+                        plan = EXCLUDED.plan,
+                        price = EXCLUDED.price,
+                        started_at = EXCLUDED.started_at,
+                        expires_at = EXCLUDED.expires_at,
+                        is_active = 1,
+                        reminded_3d = 0
+                    """,
+                    user_id, plan, price, now.isoformat(), new_expires.isoformat(),
+                )
+                await conn.execute(
+                    "INSERT INTO payments (user_id, plan, amount, created_at) VALUES ($1, $2, $3, $4)",
+                    user_id, plan, price, now.isoformat(),
+                )
         return new_expires
 
     async with aiosqlite.connect(DB_PATH) as db:
@@ -1069,3 +1203,365 @@ async def remove_managed_admin(user_id: int) -> bool:
         )
         await db.commit()
         return cursor.rowcount > 0
+
+
+# --- Idempotency, Cron Locks, Removal Queue, Audit & Error Logs ---
+
+async def claim_update(update_id: int) -> bool:
+    """Atomically claim a Telegram update_id for processing; returns False if duplicate."""
+    now_iso = utc_now().isoformat()
+    if USE_POSTGRES:
+        pool = await _get_pg_pool()
+        async with pool.acquire() as conn:
+            row = await conn.fetchrow(
+                """
+                INSERT INTO processed_updates (update_id, status, created_at)
+                VALUES ($1, 'processing', $2)
+                ON CONFLICT(update_id) DO NOTHING
+                RETURNING update_id
+                """,
+                update_id, now_iso,
+            )
+            return row is not None
+
+    async with aiosqlite.connect(DB_PATH) as db:
+        cursor = await db.execute(
+            """
+            INSERT INTO processed_updates (update_id, status, created_at)
+            VALUES (?, 'processing', ?)
+            ON CONFLICT(update_id) DO NOTHING
+            """,
+            (update_id, now_iso),
+        )
+        await db.commit()
+        return cursor.rowcount > 0
+
+
+async def mark_update_completed(update_id: int) -> None:
+    completed_at = utc_now().isoformat()
+    if USE_POSTGRES:
+        pool = await _get_pg_pool()
+        async with pool.acquire() as conn:
+            await conn.execute(
+                "UPDATE processed_updates SET status = 'completed', completed_at = $2 WHERE update_id = $1",
+                update_id, completed_at,
+            )
+        return
+
+    async with aiosqlite.connect(DB_PATH) as db:
+        await db.execute(
+            "UPDATE processed_updates SET status = 'completed', completed_at = ? WHERE update_id = ?",
+            (completed_at, update_id),
+        )
+        await db.commit()
+
+
+async def release_update_on_failure(update_id: int) -> None:
+    """Remove failed processing claim so Telegram retries can re-process safely."""
+    if USE_POSTGRES:
+        pool = await _get_pg_pool()
+        async with pool.acquire() as conn:
+            await conn.execute(
+                "DELETE FROM processed_updates WHERE update_id = $1 AND status = 'processing'",
+                update_id,
+            )
+        return
+
+    async with aiosqlite.connect(DB_PATH) as db:
+        await db.execute(
+            "DELETE FROM processed_updates WHERE update_id = ? AND status = 'processing'",
+            (update_id,),
+        )
+        await db.commit()
+
+
+async def acquire_cron_lock(job_name: str, ttl_seconds: int = 300, locked_by: str = "cron") -> bool:
+    now = utc_now()
+    now_iso = now.isoformat()
+    until_iso = (now + timedelta(seconds=ttl_seconds)).isoformat()
+    if USE_POSTGRES:
+        pool = await _get_pg_pool()
+        async with pool.acquire() as conn:
+            row = await conn.fetchrow(
+                """
+                INSERT INTO cron_locks (job_name, locked_until, locked_by)
+                VALUES ($1, $2, $3)
+                ON CONFLICT(job_name) DO UPDATE SET
+                    locked_until = EXCLUDED.locked_until,
+                    locked_by = EXCLUDED.locked_by
+                WHERE cron_locks.locked_until <= $4
+                RETURNING job_name
+                """,
+                job_name, until_iso, locked_by, now_iso,
+            )
+            return row is not None
+
+    async with aiosqlite.connect(DB_PATH) as db:
+        await db.execute(
+            "DELETE FROM cron_locks WHERE job_name = ? AND locked_until <= ?",
+            (job_name, now_iso),
+        )
+        cursor = await db.execute(
+            """
+            INSERT INTO cron_locks (job_name, locked_until, locked_by)
+            VALUES (?, ?, ?)
+            ON CONFLICT(job_name) DO NOTHING
+            """,
+            (job_name, until_iso, locked_by),
+        )
+        await db.commit()
+        return cursor.rowcount > 0
+
+
+async def release_cron_lock(job_name: str) -> None:
+    if USE_POSTGRES:
+        pool = await _get_pg_pool()
+        async with pool.acquire() as conn:
+            await conn.execute("DELETE FROM cron_locks WHERE job_name = $1", job_name)
+        return
+
+    async with aiosqlite.connect(DB_PATH) as db:
+        await db.execute("DELETE FROM cron_locks WHERE job_name = ?", (job_name,))
+        await db.commit()
+
+
+async def enqueue_channel_removal(user_id: int) -> None:
+    now_iso = utc_now().isoformat()
+    if USE_POSTGRES:
+        pool = await _get_pg_pool()
+        async with pool.acquire() as conn:
+            await conn.execute(
+                """
+                INSERT INTO channel_removal_queue (user_id, attempts, last_error, next_retry_at, created_at, updated_at)
+                VALUES ($1, 0, '', $2, $2, $2)
+                ON CONFLICT(user_id) DO NOTHING
+                """,
+                user_id, now_iso,
+            )
+        return
+
+    async with aiosqlite.connect(DB_PATH) as db:
+        await db.execute(
+            """
+            INSERT INTO channel_removal_queue (user_id, attempts, last_error, next_retry_at, created_at, updated_at)
+            VALUES (?, 0, '', ?, ?, ?)
+            ON CONFLICT(user_id) DO NOTHING
+            """,
+            (user_id, now_iso, now_iso, now_iso),
+        )
+        await db.commit()
+
+
+async def list_due_channel_removals(limit: int = 50) -> list[dict]:
+    now_iso = utc_now().isoformat()
+    if USE_POSTGRES:
+        pool = await _get_pg_pool()
+        async with pool.acquire() as conn:
+            rows = await conn.fetch(
+                """
+                SELECT user_id, attempts, last_error, next_retry_at
+                FROM channel_removal_queue
+                WHERE next_retry_at <= $1
+                ORDER BY next_retry_at ASC
+                LIMIT $2
+                """,
+                now_iso, limit,
+            )
+            return [dict(r) for r in rows]
+
+    async with aiosqlite.connect(DB_PATH) as db:
+        db.row_factory = aiosqlite.Row
+        async with db.execute(
+            """
+            SELECT user_id, attempts, last_error, next_retry_at
+            FROM channel_removal_queue
+            WHERE next_retry_at <= ?
+            ORDER BY next_retry_at ASC
+            LIMIT ?
+            """,
+            (now_iso, limit),
+        ) as cursor:
+            rows = await cursor.fetchall()
+            return [dict(r) for r in rows]
+
+
+async def mark_channel_removal_done(user_id: int) -> None:
+    if USE_POSTGRES:
+        pool = await _get_pg_pool()
+        async with pool.acquire() as conn:
+            await conn.execute(
+                "DELETE FROM channel_removal_queue WHERE user_id = $1", user_id
+            )
+        return
+
+    async with aiosqlite.connect(DB_PATH) as db:
+        await db.execute(
+            "DELETE FROM channel_removal_queue WHERE user_id = ?", (user_id,)
+        )
+        await db.commit()
+
+
+async def record_channel_removal_failure(
+    user_id: int, error: str, backoff_minutes: int = 60
+) -> int:
+    now = utc_now()
+    next_retry = (now + timedelta(minutes=backoff_minutes)).isoformat()
+    err_text = (error or "")[:300]
+    if USE_POSTGRES:
+        pool = await _get_pg_pool()
+        async with pool.acquire() as conn:
+            attempts = await conn.fetchval(
+                """
+                UPDATE channel_removal_queue
+                SET attempts = attempts + 1,
+                    last_error = $2,
+                    next_retry_at = $3,
+                    updated_at = $4
+                WHERE user_id = $1
+                RETURNING attempts
+                """,
+                user_id, err_text, next_retry, now.isoformat(),
+            )
+            return int(attempts or 1)
+
+    async with aiosqlite.connect(DB_PATH) as db:
+        await db.execute(
+            """
+            UPDATE channel_removal_queue
+            SET attempts = attempts + 1,
+                last_error = ?,
+                next_retry_at = ?,
+                updated_at = ?
+            WHERE user_id = ?
+            """,
+            (err_text, next_retry, now.isoformat(), user_id),
+        )
+        await db.commit()
+        async with db.execute(
+            "SELECT attempts FROM channel_removal_queue WHERE user_id = ?", (user_id,)
+        ) as cursor:
+            row = await cursor.fetchone()
+            return int(row[0]) if row else 1
+
+
+async def log_admin_action(
+    actor_id: int,
+    action_type: str,
+    target_id: int | str,
+    previous_value: str = "",
+    new_value: str = "",
+    result_status: str = "ok",
+) -> None:
+    now_iso = utc_now().isoformat()
+    target_str = str(target_id)
+    if USE_POSTGRES:
+        pool = await _get_pg_pool()
+        async with pool.acquire() as conn:
+            await conn.execute(
+                """
+                INSERT INTO admin_audit_logs
+                    (actor_id, action_type, target_id, previous_value, new_value, result_status, created_at)
+                VALUES ($1, $2, $3, $4, $5, $6, $7)
+                """,
+                actor_id, action_type, target_str, previous_value[:200], new_value[:200], result_status, now_iso,
+            )
+        return
+
+    async with aiosqlite.connect(DB_PATH) as db:
+        await db.execute(
+            """
+            INSERT INTO admin_audit_logs
+                (actor_id, action_type, target_id, previous_value, new_value, result_status, created_at)
+            VALUES (?, ?, ?, ?, ?, ?, ?)
+            """,
+            (actor_id, action_type, target_str, previous_value[:200], new_value[:200], result_status, now_iso),
+        )
+        await db.commit()
+
+
+async def list_admin_audit_logs(limit: int = 20) -> list[dict]:
+    if USE_POSTGRES:
+        pool = await _get_pg_pool()
+        async with pool.acquire() as conn:
+            rows = await conn.fetch(
+                """
+                SELECT id, actor_id, action_type, target_id, previous_value, new_value, result_status, created_at
+                FROM admin_audit_logs
+                ORDER BY id DESC
+                LIMIT $1
+                """,
+                limit,
+            )
+            return [dict(r) for r in rows]
+
+    async with aiosqlite.connect(DB_PATH) as db:
+        db.row_factory = aiosqlite.Row
+        async with db.execute(
+            """
+            SELECT id, actor_id, action_type, target_id, previous_value, new_value, result_status, created_at
+            FROM admin_audit_logs
+            ORDER BY id DESC
+            LIMIT ?
+            """,
+            (limit,),
+        ) as cursor:
+            rows = await cursor.fetchall()
+            return [dict(r) for r in rows]
+
+
+async def record_error_log(source: str, error_type: str, message: str) -> None:
+    now_iso = utc_now().isoformat()
+    safe_msg = (message or "")[:400]
+    if USE_POSTGRES:
+        pool = await _get_pg_pool()
+        async with pool.acquire() as conn:
+            await conn.execute(
+                """
+                INSERT INTO error_logs (source, error_type, message, created_at)
+                VALUES ($1, $2, $3, $4)
+                """,
+                source[:60], error_type[:80], safe_msg, now_iso,
+            )
+        return
+
+    async with aiosqlite.connect(DB_PATH) as db:
+        await db.execute(
+            """
+            INSERT INTO error_logs (source, error_type, message, created_at)
+            VALUES (?, ?, ?, ?)
+            """,
+            (source[:60], error_type[:80], safe_msg, now_iso),
+        )
+        await db.commit()
+
+
+async def list_user_payments(user_id: int, limit: int = 10) -> list[dict]:
+    if USE_POSTGRES:
+        pool = await _get_pg_pool()
+        async with pool.acquire() as conn:
+            rows = await conn.fetch(
+                """
+                SELECT id, plan, amount, created_at
+                FROM payments
+                WHERE user_id = $1
+                ORDER BY id DESC
+                LIMIT $2
+                """,
+                user_id, limit,
+            )
+            return [dict(r) for r in rows]
+
+    async with aiosqlite.connect(DB_PATH) as db:
+        db.row_factory = aiosqlite.Row
+        async with db.execute(
+            """
+            SELECT id, plan, amount, created_at
+            FROM payments
+            WHERE user_id = ?
+            ORDER BY id DESC
+            LIMIT ?
+            """,
+            (user_id, limit),
+        ) as cursor:
+            rows = await cursor.fetchall()
+            return [dict(r) for r in rows]

@@ -1,4 +1,6 @@
+import hmac
 import html
+import logging
 import os
 import sys
 from pathlib import Path
@@ -29,8 +31,10 @@ from config import (
     WING_INFO,
 )
 from database import (
+    acquire_cron_lock,
     add_auto_reply,
     add_story,
+    claim_update,
     delete_auto_reply,
     get_all_stories,
     get_setting,
@@ -40,12 +44,17 @@ from database import (
     list_auto_replies,
     list_recent_messages,
     mark_message_replied,
+    mark_update_completed,
+    record_error_log,
+    release_cron_lock,
+    release_update_on_failure,
     set_setting,
 )
 from fsm_storage import DatabaseStorage
 from handlers import admin, user
-from scheduler import run_expired_check, run_reminders_check
+from scheduler import process_removal_queue, run_expired_check, run_reminders_check
 
+logger = logging.getLogger(__name__)
 app = FastAPI(title="Khmer Movie Telegram Bot API")
 _db_initialized = False
 
@@ -92,8 +101,16 @@ async def _ensure_db() -> None:
         _db_initialized = True
 
 
+def _secrets_match(provided: str | None, expected: str) -> bool:
+    if not provided or not expected:
+        return False
+    return hmac.compare_digest(provided, expected)
+
+
 def _require_admin_secret(x_admin_secret: str | None) -> None:
-    if CRON_SECRET and x_admin_secret != CRON_SECRET:
+    if os.getenv("VERCEL") == "1" and not CRON_SECRET:
+        raise HTTPException(status_code=500, detail="CRON_SECRET is not configured")
+    if CRON_SECRET and not _secrets_match(x_admin_secret, CRON_SECRET):
         raise HTTPException(status_code=403, detail="Invalid admin secret")
 
 
@@ -179,8 +196,8 @@ async def api_add_story(
 
 def _mask_secret(val: str) -> str:
     if len(val) <= 6:
-        return "â€¢â€¢â€¢â€¢"
-    return "â€¢â€¢â€¢â€¢" + val[-4:]
+        return "••••"
+    return "••••" + val[-4:]
 
 
 @app.get("/api/admin/settings")
@@ -225,16 +242,30 @@ async def telegram_webhook(
     request: Request,
     x_telegram_bot_api_secret_token: str | None = Header(default=None),
 ) -> dict[str, bool]:
-    if WEBHOOK_SECRET and x_telegram_bot_api_secret_token != WEBHOOK_SECRET:
+    if os.getenv("VERCEL") == "1" and not WEBHOOK_SECRET:
+        raise HTTPException(status_code=500, detail="WEBHOOK_SECRET is not configured")
+    if WEBHOOK_SECRET and not _secrets_match(x_telegram_bot_api_secret_token, WEBHOOK_SECRET):
         raise HTTPException(status_code=403, detail="Invalid webhook secret")
 
     await _ensure_db()
     payload = await request.json()
     update = Update.model_validate(payload)
 
+    if not await claim_update(update.update_id):
+        return {"ok": True, "duplicate": True}
+
     bot = await _build_bot()
     try:
         await dp.feed_update(bot, update)
+        await mark_update_completed(update.update_id)
+    except Exception as exc:
+        await release_update_on_failure(update.update_id)
+        logger.exception("Webhook processing failed for update_id=%s", update.update_id)
+        try:
+            await record_error_log("webhook", type(exc).__name__, str(exc))
+        except Exception:
+            pass
+        raise
     finally:
         await bot.session.close()
     return {"ok": True}
@@ -244,24 +275,40 @@ async def telegram_webhook(
 async def cron_job(
     authorization: str | None = Header(default=None),
     secret: str | None = Query(default=None),
-) -> dict[str, int | bool]:
+) -> dict[str, int | bool | str]:
+    if os.getenv("VERCEL") == "1" and not CRON_SECRET:
+        raise HTTPException(status_code=500, detail="CRON_SECRET is not configured")
     if CRON_SECRET:
-        bearer_ok = authorization == f"Bearer {CRON_SECRET}"
-        query_ok = secret == CRON_SECRET
+        bearer_ok = _secrets_match(authorization, f"Bearer {CRON_SECRET}")
+        query_ok = _secrets_match(secret, CRON_SECRET)
         if not (bearer_ok or query_ok):
             raise HTTPException(status_code=403, detail="Invalid cron secret")
 
     await _ensure_db()
+    if not await acquire_cron_lock("daily_cron", ttl_seconds=300):
+        return {"ok": True, "skipped": "locked"}
+
     bot = await _build_bot()
     try:
         expired_count = await run_expired_check(bot)
+        removed_count, removal_failed = await process_removal_queue(bot)
         reminded_count = await run_reminders_check(bot)
+    except Exception as exc:
+        logger.exception("Cron job failed")
+        try:
+            await record_error_log("cron", type(exc).__name__, str(exc))
+        except Exception:
+            pass
+        raise
     finally:
+        await release_cron_lock("daily_cron")
         await bot.session.close()
 
     return {
         "ok": True,
-        "expired_kicked": expired_count,
+        "expired_revoked": expired_count,
+        "channel_removed": removed_count,
+        "channel_removal_failed": removal_failed,
         "reminders_sent": reminded_count,
     }
 
@@ -271,7 +318,9 @@ async def register_webhook(
     request: Request,
     secret: str | None = Query(default=None),
 ) -> dict[str, str | bool]:
-    if CRON_SECRET and secret != CRON_SECRET:
+    if os.getenv("VERCEL") == "1" and not CRON_SECRET:
+        raise HTTPException(status_code=500, detail="CRON_SECRET is not configured")
+    if CRON_SECRET and not _secrets_match(secret, CRON_SECRET):
         raise HTTPException(status_code=403, detail="Invalid secret")
 
     await _ensure_db()

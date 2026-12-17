@@ -17,10 +17,17 @@ def _parse_ids(value: str) -> list[int]:
     ]
 
 
+def _parse_int(value: str | None, default: int) -> int:
+    cleaned = (value or "").strip()
+    if cleaned.lstrip("-").isdigit():
+        return int(cleaned)
+    return default
+
+
 BOT_TOKEN: str = os.getenv("BOT_TOKEN", "").strip()
 BOT_NAME: str = os.getenv("BOT_NAME", "Khmer Movie").strip()
 BOT_USERNAME: str = os.getenv("BOT_USERNAME", "").strip().lstrip("@")
-CHANNEL_ID: int = int(os.getenv("CHANNEL_ID", "0"))
+CHANNEL_ID: int = _parse_int(os.getenv("CHANNEL_ID"), 0)
 ADMIN_IDS: list[int] = _parse_ids(os.getenv("ADMIN_IDS", ""))
 SUPER_ADMIN_IDS: list[int] = _parse_ids(os.getenv("SUPER_ADMIN_IDS", ""))
 DB_PATH: str = os.getenv("DB_PATH", "khmer_movie_bot.db").strip()
@@ -37,7 +44,7 @@ ABA_INFO: str = os.getenv("ABA_INFO", "").strip()
 WING_INFO: str = os.getenv("WING_INFO", "").strip()
 KHQR_IMAGE_PATH: str = os.getenv("KHQR_IMAGE_PATH", "").strip()
 CURRENCY_SYMBOL: str = os.getenv("CURRENCY_SYMBOL", "៛").strip()
-MONTHLY_PRICE_RIEL: int = int(os.getenv("MONTHLY_PRICE_RIEL", "4000"))
+MONTHLY_PRICE_RIEL: int = _parse_int(os.getenv("MONTHLY_PRICE_RIEL"), 4000)
 
 class Plan(TypedDict):
     label: str

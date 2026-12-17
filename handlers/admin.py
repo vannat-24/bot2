@@ -1,4 +1,5 @@
 import asyncio
+import html
 import logging
 from datetime import datetime, timedelta
 from aiogram import Bot, F, Router
@@ -24,9 +25,11 @@ from database import (
     get_stats,
     get_user_message,
     grant_subscription,
+    list_admin_audit_logs,
     list_auto_replies,
     list_pending_payments,
     list_recent_messages,
+    log_admin_action,
     mark_message_replied,
     remove_managed_admin,
     revoke_subscription,
@@ -74,6 +77,12 @@ async def cmd_add_admin(message: Message) -> None:
         return
 
     await add_managed_admin(user_id)
+    await log_admin_action(
+        actor_id=message.from_user.id,
+        action_type="add_admin",
+        target_id=user_id,
+        new_value="admin",
+    )
     await message.answer(f"✅ បានបន្ថែម <code>{user_id}</code> ជា Admin។", parse_mode="HTML")
 
 
@@ -98,6 +107,12 @@ async def cmd_remove_admin(message: Message) -> None:
         return
 
     if await remove_managed_admin(user_id):
+        await log_admin_action(
+            actor_id=message.from_user.id,
+            action_type="remove_admin",
+            target_id=user_id,
+            previous_value="admin",
+        )
         await message.answer(f"✅ បានដកសិទ្ធិ Admin របស់ <code>{user_id}</code>។", parse_mode="HTML")
     else:
         await message.answer("❌ មិនឃើញ Admin ID នេះក្នុងបញ្ជីទេ។")
@@ -186,20 +201,35 @@ async def cb_approve_payment(callback: CallbackQuery, bot: Bot) -> None:
         await callback.answer("⚠️ សំណើនេះត្រូវបានដោះស្រាយរួចហើយ។", show_alert=True)
         return
 
+    await log_admin_action(
+        actor_id=callback.from_user.id,
+        action_type="reject_payment",
+        target_id=payment["user_id"],
+        previous_value=f"payment#{payment_id}:pending",
+        new_value="rejected",
+    )
+
     target_id = payment["user_id"]
     plan_code = payment["plan"]
     expires_at, invite_link, user_notified = await activate_user_subscription(
         bot, target_id, plan_code
     )
+    await log_admin_action(
+        actor_id=callback.from_user.id,
+        action_type="approve_payment",
+        target_id=target_id,
+        previous_value=f"payment#{payment_id}:pending",
+        new_value=f"approved:{plan_code}",
+    )
     exp_str = expires_at.strftime("%Y-%m-%d %H:%M UTC")
-    admin_name = callback.from_user.full_name
+    admin_name = html.escape(callback.from_user.full_name or str(callback.from_user.id))
 
     new_caption = (
-        f"{callback.message.caption or ''}\n\n"
+        f"{html.escape(callback.message.caption or '')}\n\n"
         f"✅ <b>បានអនុម័តដោយ {admin_name}</b>\n"
         f"📅 ផុតកំណត់៖ <code>{exp_str}</code>\n"
         f"📩 User Notified: {'Yes' if user_notified else 'No'}\n"
-        f"🔗 Link: {invite_link or 'បង្កើតមិនបាន'}"
+        f"🔗 Link: {html.escape(invite_link) if invite_link else 'បង្កើតមិនបាន'}"
     )
     try:
         await callback.message.edit_caption(
@@ -224,6 +254,14 @@ async def cb_reject_payment(callback: CallbackQuery, bot: Bot) -> None:
         await callback.answer("⚠️ សំណើនេះត្រូវបានដោះស្រាយរួចហើយ។", show_alert=True)
         return
 
+    await log_admin_action(
+        actor_id=callback.from_user.id,
+        action_type="reject_payment",
+        target_id=payment["user_id"],
+        previous_value=f"payment#{payment_id}:pending",
+        new_value="rejected",
+    )
+
     try:
         await bot.send_message(
             chat_id=payment["user_id"],
@@ -235,9 +273,9 @@ async def cb_reject_payment(callback: CallbackQuery, bot: Bot) -> None:
     except Exception as e:
         logger.warning("Failed to notify rejected user %s: %s", payment["user_id"], e)
 
-    admin_name = callback.from_user.full_name
+    admin_name = html.escape(callback.from_user.full_name or str(callback.from_user.id))
     new_caption = (
-        f"{callback.message.caption or ''}\n\n"
+        f"{html.escape(callback.message.caption or '')}\n\n"
         f"❌ <b>បានបដិសេធដោយ {admin_name}</b>"
     )
     try:
@@ -274,6 +312,12 @@ async def cmd_grant(message: Message, bot: Bot) -> None:
     expires_at, invite_link, user_notified = await activate_user_subscription(
         bot, target_id, plan_code
     )
+    await log_admin_action(
+        actor_id=message.from_user.id,
+        action_type="grant_subscription",
+        target_id=target_id,
+        new_value=plan_code,
+    )
     exp_str = expires_at.strftime("%Y-%m-%d %H:%M UTC")
     status_note = (
         "បានផ្ញើទៅ User រួចរាល់"
@@ -303,6 +347,12 @@ async def cmd_revoke(message: Message, bot: Bot) -> None:
         return
 
     await revoke_subscription(target_id)
+    await log_admin_action(
+        actor_id=message.from_user.id,
+        action_type="revoke_subscription",
+        target_id=target_id,
+        new_value="revoked",
+    )
     try:
         await bot.ban_chat_member(chat_id=CHANNEL_ID, user_id=target_id)
         await bot.unban_chat_member(chat_id=CHANNEL_ID, user_id=target_id)
@@ -389,7 +439,7 @@ async def cmd_addstory(message: Message) -> None:
     await message.answer(
         f"✅ បានបង្កើតរឿងថ្មីរួចរាល់!\n"
         f"🆔 Story ID: <code>{story_id}</code>\n"
-        f"🎬 ចំណងជើង៖ <b>{title}</b>",
+        f"🎬 ចំណងជើង៖ <b>{html.escape(title)}</b>",
         parse_mode="HTML",
     )
 
@@ -406,8 +456,8 @@ async def cmd_stories(message: Message) -> None:
 
     lines = []
     for s in stories:
-        desc = f" — {s['description']}" if s["description"] else ""
-        lines.append(f"• <code>#{s['id']}</code> <b>{s['title']}</b>{desc}")
+        desc = f" — {html.escape(s['description'])}" if s["description"] else ""
+        lines.append(f"• <code>#{s['id']}</code> <b>{html.escape(s['title'])}</b>{desc}")
 
     await message.answer(
         "📚 <b>បញ្ជីរឿងទាំងអស់</b>\n\n" + "\n".join(lines),
@@ -584,5 +634,27 @@ async def cmd_reply(message: Message, bot: Bot) -> None:
     await mark_message_replied(msg_id, reply_text)
     await message.answer(
         f"✅ បានឆ្លើយតបសារ #{msg_id} ទៅ <code>{record['user_id']}</code> រួចរាល់!",
+        parse_mode="HTML",
+    )
+
+
+@router.message(Command("audit"))
+async def cmd_audit(message: Message) -> None:
+    if not await require_super_admin(message):
+        return
+
+    logs = await list_admin_audit_logs(limit=15)
+    if not logs:
+        await message.answer("📭 មិនទាន់មានកំណត់ត្រាសកម្មភាព Admin នៅឡើយទេ។")
+        return
+
+    lines = [
+        f"• <code>#{entry['id']}</code> <b>{html.escape(entry['action_type'])}</b> | "
+        f"Actor: <code>{entry['actor_id']}</code> → Target: <code>{html.escape(entry['target_id'])}</code> "
+        f"({html.escape(entry['result_status'])})"
+        for entry in logs
+    ]
+    await message.answer(
+        "🛡️ <b>កំណត់ត្រាសកម្មភាព Admin ថ្មីៗ</b>\n\n" + "\n".join(lines),
         parse_mode="HTML",
     )
