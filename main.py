@@ -3,7 +3,7 @@ import logging
 import os
 from aiogram import Bot, Dispatcher
 
-from config import BOT_TOKEN
+from config import BOT_TOKEN, SUPER_ADMIN_IDS
 from database import init_db
 from fsm_storage import DatabaseStorage
 from handlers import admin, user
@@ -42,6 +42,8 @@ async def main() -> None:
 
     if not BOT_TOKEN or BOT_TOKEN == "YOUR_BOT_TOKEN_HERE":
         raise ValueError("សូមដាក់ BOT_TOKEN ពិតប្រាកដនៅក្នុង file .env ឬ Environment Variables")
+    if not SUPER_ADMIN_IDS:
+        raise ValueError("សូមកំណត់ SUPER_ADMIN_IDS ដើម្បីឱ្យមាន Super Admin ដំបូង")
 
     await init_db()
 

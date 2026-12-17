@@ -4,7 +4,7 @@ from datetime import datetime, timedelta, timezone
 import aiosqlite
 import asyncpg
 
-from config import DATABASE_URL, DB_PATH
+from config import ADMIN_IDS, DATABASE_URL, DB_PATH, SUPER_ADMIN_IDS
 
 USE_POSTGRES = bool(DATABASE_URL)
 _pg_pool: asyncpg.Pool | None = None
@@ -137,6 +137,14 @@ async def init_db() -> None:
                 )
                 """
             )
+            await conn.execute(
+                """
+                CREATE TABLE IF NOT EXISTS bot_admins (
+                    user_id BIGINT PRIMARY KEY,
+                    created_at TEXT NOT NULL
+                )
+                """
+            )
         return
 
     db_dir = os.path.dirname(DB_PATH)
@@ -249,6 +257,14 @@ async def init_db() -> None:
             CREATE TABLE IF NOT EXISTS bot_settings (
                 key TEXT PRIMARY KEY,
                 value TEXT NOT NULL
+            )
+            """
+        )
+        await db.execute(
+            """
+            CREATE TABLE IF NOT EXISTS bot_admins (
+                user_id INTEGER PRIMARY KEY,
+                created_at TEXT NOT NULL
             )
             """
         )
@@ -971,3 +987,73 @@ async def set_setting(key: str, value: str) -> None:
             (key, value),
         )
         await db.commit()
+
+
+async def get_admin_ids() -> list[int]:
+    if USE_POSTGRES:
+        pool = await _get_pg_pool()
+        async with pool.acquire() as conn:
+            rows = await conn.fetch("SELECT user_id FROM bot_admins")
+    else:
+        async with aiosqlite.connect(DB_PATH) as db:
+            async with db.execute("SELECT user_id FROM bot_admins") as cursor:
+                rows = await cursor.fetchall()
+    managed_ids = [int(row["user_id"] if USE_POSTGRES else row[0]) for row in rows]
+    return sorted(set(ADMIN_IDS) | set(SUPER_ADMIN_IDS) | set(managed_ids))
+
+
+async def get_managed_admin_ids() -> list[int]:
+    if USE_POSTGRES:
+        pool = await _get_pg_pool()
+        async with pool.acquire() as conn:
+            rows = await conn.fetch("SELECT user_id FROM bot_admins ORDER BY user_id")
+        return [int(row["user_id"]) for row in rows]
+
+    async with aiosqlite.connect(DB_PATH) as db:
+        async with db.execute("SELECT user_id FROM bot_admins ORDER BY user_id") as cursor:
+            rows = await cursor.fetchall()
+    return [int(row[0]) for row in rows]
+
+
+async def add_managed_admin(user_id: int) -> None:
+    created_at = utc_now().isoformat()
+    if USE_POSTGRES:
+        pool = await _get_pg_pool()
+        async with pool.acquire() as conn:
+            await conn.execute(
+                """
+                INSERT INTO bot_admins (user_id, created_at)
+                VALUES ($1, $2)
+                ON CONFLICT(user_id) DO NOTHING
+                """,
+                user_id, created_at,
+            )
+        return
+
+    async with aiosqlite.connect(DB_PATH) as db:
+        await db.execute(
+            """
+            INSERT INTO bot_admins (user_id, created_at)
+            VALUES (?, ?)
+            ON CONFLICT(user_id) DO NOTHING
+            """,
+            (user_id, created_at),
+        )
+        await db.commit()
+
+
+async def remove_managed_admin(user_id: int) -> bool:
+    if USE_POSTGRES:
+        pool = await _get_pg_pool()
+        async with pool.acquire() as conn:
+            result = await conn.execute(
+                "DELETE FROM bot_admins WHERE user_id = $1", user_id
+            )
+        return result.endswith("1")
+
+    async with aiosqlite.connect(DB_PATH) as db:
+        cursor = await db.execute(
+            "DELETE FROM bot_admins WHERE user_id = ?", (user_id,)
+        )
+        await db.commit()
+        return cursor.rowcount > 0

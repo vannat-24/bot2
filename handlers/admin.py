@@ -2,7 +2,7 @@ import asyncio
 import logging
 from datetime import datetime, timedelta
 from aiogram import Bot, F, Router
-from aiogram.filters import Command
+from aiogram.filters import BaseFilter, Command
 from aiogram.types import (
     CallbackQuery,
     InlineKeyboardButton,
@@ -10,13 +10,16 @@ from aiogram.types import (
     Message,
 )
 
-from config import ADMIN_CONTACT, ADMIN_IDS, CHANNEL_ID, PLANS
+from config import ADMIN_CONTACT, ADMIN_IDS, CHANNEL_ID, PLANS, SUPER_ADMIN_IDS, format_price
 from database import (
+    add_managed_admin,
     add_auto_reply,
     add_story,
     delete_auto_reply,
     get_all_stories,
+    get_admin_ids,
     get_all_user_ids,
+    get_managed_admin_ids,
     get_pending_payment,
     get_stats,
     get_user_message,
@@ -25,6 +28,7 @@ from database import (
     list_pending_payments,
     list_recent_messages,
     mark_message_replied,
+    remove_managed_admin,
     revoke_subscription,
     save_invite_link,
     update_pending_payment_status,
@@ -32,8 +36,90 @@ from database import (
 
 logger = logging.getLogger(__name__)
 router = Router()
-router.message.filter(F.from_user.id.in_(ADMIN_IDS))
-router.callback_query.filter(F.from_user.id.in_(ADMIN_IDS))
+
+
+class AdminFilter(BaseFilter):
+    async def __call__(self, event: Message | CallbackQuery) -> bool:
+        user = event.from_user
+        return bool(user and user.id in await get_admin_ids())
+
+
+router.message.filter(AdminFilter())
+router.callback_query.filter(AdminFilter())
+
+
+async def require_super_admin(message: Message) -> bool:
+    if message.from_user.id in SUPER_ADMIN_IDS:
+        return True
+    await message.answer("⛔ មុខងារនេះអាចប្រើបានតែ Super Admin ប៉ុណ្ណោះ។")
+    return False
+
+
+@router.message(Command("addadmin"))
+async def cmd_add_admin(message: Message) -> None:
+    if not await require_super_admin(message):
+        return
+
+    parts = (message.text or "").split()
+    if len(parts) != 2 or not parts[1].isdigit() or int(parts[1]) <= 0:
+        await message.answer(
+            "ទម្រង់ប្រើ៖ <code>/addadmin &lt;telegram_user_id&gt;</code>",
+            parse_mode="HTML",
+        )
+        return
+
+    user_id = int(parts[1])
+    if user_id in await get_admin_ids():
+        await message.answer("⚠️ អ្នកប្រើប្រាស់នេះមានសិទ្ធិ Admin រួចហើយ។")
+        return
+
+    await add_managed_admin(user_id)
+    await message.answer(f"✅ បានបន្ថែម <code>{user_id}</code> ជា Admin។", parse_mode="HTML")
+
+
+@router.message(Command("removeadmin"))
+async def cmd_remove_admin(message: Message) -> None:
+    if not await require_super_admin(message):
+        return
+
+    parts = (message.text or "").split()
+    if len(parts) != 2 or not parts[1].isdigit() or int(parts[1]) <= 0:
+        await message.answer(
+            "ទម្រង់ប្រើ៖ <code>/removeadmin &lt;telegram_user_id&gt;</code>",
+            parse_mode="HTML",
+        )
+        return
+
+    user_id = int(parts[1])
+    if user_id in ADMIN_IDS or user_id in SUPER_ADMIN_IDS:
+        await message.answer(
+            "⚠️ Admin ដែលកំណត់ក្នុង Environment Variables មិនអាចដកចេញពី Bot បានទេ។"
+        )
+        return
+
+    if await remove_managed_admin(user_id):
+        await message.answer(f"✅ បានដកសិទ្ធិ Admin របស់ <code>{user_id}</code>។", parse_mode="HTML")
+    else:
+        await message.answer("❌ មិនឃើញ Admin ID នេះក្នុងបញ្ជីទេ។")
+
+
+@router.message(Command("admins"))
+async def cmd_admins(message: Message) -> None:
+    if not await require_super_admin(message):
+        return
+
+    super_admins = sorted(set(SUPER_ADMIN_IDS))
+    environment_admins = sorted(set(ADMIN_IDS) - set(super_admins))
+    managed_admins = await get_managed_admin_ids()
+    lines = [
+        *(f"• Super Admin: <code>{user_id}</code>" for user_id in super_admins),
+        *(f"• Admin (environment): <code>{user_id}</code>" for user_id in environment_admins),
+        *(f"• Admin: <code>{user_id}</code>" for user_id in managed_admins),
+    ]
+    await message.answer(
+        "👥 <b>បញ្ជី Admin</b>\n" + ("\n".join(lines) if lines else "មិនទាន់មាន Admin។"),
+        parse_mode="HTML",
+    )
 
 
 async def activate_user_subscription(
@@ -169,7 +255,7 @@ async def cmd_grant(message: Message, bot: Bot) -> None:
     parts = (message.text or "").split()
     if len(parts) != 3:
         await message.answer(
-            "ទម្រង់ប្រើ៖ <code>/grant &lt;user_id&gt; &lt;1m|3m|1y&gt;</code>",
+            "ទម្រង់ប្រើ៖ <code>/grant &lt;user_id&gt; &lt;1m&gt;</code>",
             parse_mode="HTML",
         )
         return
@@ -182,7 +268,7 @@ async def cmd_grant(message: Message, bot: Bot) -> None:
 
     plan_code = parts[2].lower()
     if plan_code not in PLANS:
-        await message.answer("❌ គម្រោងត្រូវតែជា 1m, 3m ឬ 1y។")
+        await message.answer("❌ គម្រោងត្រូវតែជា 1m។")
         return
 
     expires_at, invite_link, user_notified = await activate_user_subscription(
@@ -239,6 +325,9 @@ async def cmd_revoke(message: Message, bot: Bot) -> None:
 
 @router.message(Command("stats"))
 async def cmd_stats(message: Message) -> None:
+    if not await require_super_admin(message):
+        return
+
     stats = await get_stats()
     await message.answer(
         "📊 <b>ស្ថិតិប្រព័ន្ធ</b>\n"
@@ -246,13 +335,16 @@ async def cmd_stats(message: Message) -> None:
         f"⭐ សមាជិកកំពុងដំណើរការ៖ <b>{stats['active_subs']}</b>\n"
         f"⏳ ជិតផុតកំណត់ (ក្នុង ៣ ថ្ងៃ)៖ <b>{stats['expiring_soon']}</b>\n"
         f"🧾 វិក្កយបត្ររង់ចាំអនុម័ត៖ <b>{stats['pending_count']}</b>\n"
-        f"💰 ចំណូលសរុប៖ <b>${stats['revenue']:.2f}</b>",
+        f"💰 ចំណូលសរុប៖ <b>{format_price(stats['revenue'])}</b>",
         parse_mode="HTML",
     )
 
 
 @router.message(Command("broadcast"))
 async def cmd_broadcast(message: Message, bot: Bot) -> None:
+    if not await require_super_admin(message):
+        return
+
     text = (message.text or "").partition(" ")[2].strip()
     if not text:
         await message.answer("ទម្រង់ប្រើ៖ <code>/broadcast &lt;សារ&gt;</code>", parse_mode="HTML")
@@ -276,6 +368,9 @@ async def cmd_broadcast(message: Message, bot: Bot) -> None:
 
 @router.message(Command("addstory"))
 async def cmd_addstory(message: Message) -> None:
+    if not await require_super_admin(message):
+        return
+
     raw = (message.text or "").partition(" ")[2].strip()
     if not raw:
         await message.answer(
@@ -301,6 +396,9 @@ async def cmd_addstory(message: Message) -> None:
 
 @router.message(Command("stories"))
 async def cmd_stories(message: Message) -> None:
+    if not await require_super_admin(message):
+        return
+
     stories = await get_all_stories()
     if not stories:
         await message.answer("📭 មិនទាន់មានរឿងក្នុងប្រព័ន្ធនៅឡើយទេ។")
@@ -360,6 +458,9 @@ async def cmd_pending(message: Message) -> None:
 
 @router.message(Command("addreply"))
 async def cmd_addreply(message: Message) -> None:
+    if not await require_super_admin(message):
+        return
+
     raw = (message.text or "").partition(" ")[2].strip()
     if "|" not in raw:
         await message.answer(
@@ -385,6 +486,9 @@ async def cmd_addreply(message: Message) -> None:
 
 @router.message(Command("replies"))
 async def cmd_replies(message: Message) -> None:
+    if not await require_super_admin(message):
+        return
+
     rules = await list_auto_replies()
     if not rules:
         await message.answer("📭 មិនទាន់មាន Auto-Reply rules នៅឡើយទេ។ ប្រើ /addreply ដើម្បីបន្ថែម។")
@@ -404,6 +508,9 @@ async def cmd_replies(message: Message) -> None:
 
 @router.message(Command("delreply"))
 async def cmd_delreply(message: Message) -> None:
+    if not await require_super_admin(message):
+        return
+
     parts = (message.text or "").split()
     if len(parts) != 2 or not parts[1].isdigit():
         await message.answer("ទម្រង់ប្រើ៖ <code>/delreply &lt;id&gt;</code>", parse_mode="HTML")
@@ -418,6 +525,9 @@ async def cmd_delreply(message: Message) -> None:
 
 @router.message(Command("messages"))
 async def cmd_messages(message: Message) -> None:
+    if not await require_super_admin(message):
+        return
+
     msgs = await list_recent_messages(limit=15)
     if not msgs:
         await message.answer("📭 មិនទាន់មានសារពី User នៅឡើយទេ។")
@@ -443,6 +553,9 @@ async def cmd_messages(message: Message) -> None:
 
 @router.message(Command("reply"))
 async def cmd_reply(message: Message, bot: Bot) -> None:
+    if not await require_super_admin(message):
+        return
+
     parts = (message.text or "").split(maxsplit=2)
     if len(parts) < 3 or not parts[1].isdigit():
         await message.answer(

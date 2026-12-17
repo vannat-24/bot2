@@ -1,29 +1,80 @@
-# Heng Story Telegram Bot
+# Khmer Movie Telegram Bot
 
-Telegram VIP Channel Bot built with Python, `aiogram 3.x`, and `SQLite`.
+Telegram bot for managing a paid private channel membership. It accepts payment
+receipt screenshots in Telegram, lets admins approve or reject them, creates
+single-use channel invite links, and reminds or removes members when their
+subscription expires.
 
-## ការដំឡើងលើ Render.com
+## Bot roles
 
-### វិធីទី ១៖ ប្រើ Blueprint (`render.yaml`) — ណែនាំសម្រាប់ 24/7 + រក្សាទុក Database
-1. ចូលទៅ [Render Dashboard](https://dashboard.render.com/) → ចុច **New +** → **Blueprint**។
-2. ភ្ជាប់ GitHub Repo `vannat-24/heng_telegram_bot`។
-3. Render នឹងអាន `render.yaml` ដោយស្វ័យប្រវត្តិ (ប្រើ Background Worker + Persistent Disk `/var/data`)។
-4. បំពេញ Environment Variables ខាងក្រោមក្នុង Render៖
-   - `BOT_TOKEN`
-   - `CHANNEL_ID`
-   - `ADMIN_IDS`
-   - `ADMIN_CONTACT`
-   - `ACLEDA_INFO`
-   - `ACLEDA_LINK`
-   - `ABA_INFO` (ទុកទទេបើមិនប្រើ)
-   - `WING_INFO` (ទុកទទេបើមិនប្រើ)
-5. ចុច **Apply** / **Deploy**។
+- **User:** browses the membership plan, sends a payment receipt, and checks
+  their subscription status.
+- **Admin:** reviews receipts and manages memberships with `/pending`, `/grant`,
+  and `/revoke`.
+- **Super Admin:** has Admin permissions and manages bot admins with
+  `/admins`, `/addadmin <telegram_user_id>`, and
+  `/removeadmin <telegram_user_id>`. Other operational commands (for example
+  `/stats`, `/broadcast`, and reply/story management) are Super Admin only.
 
-### វិធីទី ២៖ បង្កើតជា Manual Service លើ Render
-- **Build Command:** `pip install -r requirements.txt`
-- **Start Command:** `python main.py`
-- **Environment Variables:** ដាក់ដូចក្នុង `.env.example` (ប្រសិនបើមាន Persistent Disk សូមដាក់ `DB_PATH=/var/data/story_bot.db`)។
+Set the first Super Admin in `SUPER_ADMIN_IDS`. Admin IDs set in
+`ADMIN_IDS` are fixed environment-level admins; Super Admins can add and remove
+additional admins from Telegram. At least one Super Admin is required.
 
-> **ចំណាំសំខាន់៖**
-> - គម្រោង **Free Web Service** លើ Render នឹង sleep ក្រោយ 15 នាទីដែលគ្មាន Traffic ហើយមិនរក្សាទុក File `story_bot.db` ពេល Restart ទេ។
-> - សម្រាប់ដំណើរការ 24/7 និងរក្សាទុកទិន្នន័យ SQLite សូមប្រើ **Background Worker + Disk** (`render.yaml`) ឬ VPS។
+## Configure a separate bot
+
+1. Create a **new bot** with Telegram's BotFather and keep its token private.
+2. Create the new private channel, add the new bot as an administrator, and
+   allow it to invite and remove members.
+3. Get the new channel ID and Telegram numeric IDs for the first Super Admin
+   and any environment-level admins.
+4. Create a **new Vercel project** for this bot. Configure the environment
+   variables below in Vercel; do not reuse the old bot's token, channel ID,
+   database, or Vercel secrets.
+5. Use a new persistent PostgreSQL database for `DATABASE_URL`. Vercel's
+   serverless filesystem is temporary, so SQLite (`DB_PATH`) is suitable for
+   local development only and should not be used for production data.
+6. Deploy, then register the Telegram webhook by opening
+   `https://<your-vercel-domain>/api/set-webhook?secret=<CRON_SECRET>`.
+   Keep the secret private. The endpoint returns the webhook URL on success.
+
+This project uses the existing Vercel webhook/API approach. `render.yaml` is
+not needed for this deployment.
+
+## Environment variables
+
+| Variable | Purpose |
+| --- | --- |
+| `BOT_TOKEN` | Token for the new bot from BotFather |
+| `BOT_NAME` | Display name; defaults to `Khmer Movie` |
+| `BOT_USERNAME` | New bot username without `@` |
+| `CHANNEL_ID` | ID of the new private Telegram channel |
+| `SUPER_ADMIN_IDS` | Comma-separated Telegram numeric IDs of Super Admins |
+| `ADMIN_IDS` | Optional comma-separated environment-level Admin IDs |
+| `DATABASE_URL` | URL for the new persistent PostgreSQL database |
+| `WEBHOOK_SECRET` | Secret Telegram sends to verify webhook requests |
+| `CRON_SECRET` | Secret for protected admin API, cron, and webhook registration |
+| `ADMIN_CONTACT` | Public support contact shown to users |
+| `ACLEDA_INFO`, `ACLEDA_LINK`, `ABA_INFO`, `WING_INFO` | Optional payment instructions |
+| `KHQR_IMAGE_PATH` | Optional path to KHQR image (defaults to `assets/khqr.png` if present) |
+| `CURRENCY_SYMBOL` | Defaults to `៛` |
+| `MONTHLY_PRICE_RIEL` | Monthly plan price in riel; defaults to `4000` |
+| `DB_PATH` | SQLite path for local development; defaults to `khmer_movie_bot.db` |
+
+The default membership plan is **១ ខែ (30 ថ្ងៃ) for 4,000៛**. Payment account
+details are intentionally empty until configured. If no payment details are
+set, the bot asks users to contact the Admin. Users send receipt screenshots
+to the bot and an Admin or Super Admin approves them.
+
+Bot token, channel, payment instructions, and plan price are deployment
+settings managed in the Vercel project environment; they are not editable from
+Telegram. Redeploy after changing environment variables.
+
+For local development, copy `.env.example` to `.env`, fill in test credentials,
+then run:
+
+```powershell
+pip install -r requirements.txt
+python main.py
+```
+
+Do not commit `.env` or share bot tokens, database URLs, or webhook secrets.

@@ -1,4 +1,5 @@
 ﻿import html
+import os
 import sys
 from pathlib import Path
 from urllib.parse import quote
@@ -21,7 +22,9 @@ from config import (
     BOT_TOKEN,
     BOT_USERNAME,
     CRON_SECRET,
+    DATABASE_URL,
     PLANS,
+    SUPER_ADMIN_IDS,
     WEBHOOK_SECRET,
     WING_INFO,
 )
@@ -43,7 +46,7 @@ from fsm_storage import DatabaseStorage
 from handlers import admin, user
 from scheduler import run_expired_check, run_reminders_check
 
-app = FastAPI(title="VIP Story Bot â€” Telegram Launcher & Auto-Reply Dashboard")
+app = FastAPI(title="Khmer Movie Telegram Bot API")
 _db_initialized = False
 
 dp = Dispatcher(storage=DatabaseStorage())
@@ -76,6 +79,15 @@ class SettingsIn(BaseModel):
 async def _ensure_db() -> None:
     global _db_initialized
     if not _db_initialized:
+        if not SUPER_ADMIN_IDS:
+            raise HTTPException(
+                status_code=500, detail="SUPER_ADMIN_IDS is not configured"
+            )
+        if os.getenv("VERCEL") == "1" and not DATABASE_URL:
+            raise HTTPException(
+                status_code=500,
+                detail="DATABASE_URL is required for persistent Vercel storage",
+            )
         await init_db()
         _db_initialized = True
 
@@ -144,7 +156,7 @@ async def api_reply_message(
     try:
         await bot.send_message(
             chat_id=record["user_id"],
-            text=f"ðŸ’¬ <b>áž€áž¶ážšáž†áŸ’áž›áž¾áž™ážáž”áž–áž¸ AdmináŸ–</b>\n\n{payload.reply_text}",
+            text=f"💬 <b>ការឆ្លើយតបពី Admin៖</b>\n\n{payload.reply_text}",
             parse_mode="HTML",
         )
     finally:

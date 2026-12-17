@@ -2,7 +2,7 @@ import logging
 import os
 import aiohttp
 
-from config import ADMIN_CONTACT, PLANS
+from config import ADMIN_CONTACT, BOT_NAME, PLANS, format_price
 from database import get_setting
 
 logger = logging.getLogger(__name__)
@@ -18,9 +18,12 @@ async def generate_ai_reply(user_text: str, user_name: str = "") -> str | None:
         return None
 
     custom_prompt = (await get_setting("ai_system_prompt", "")).strip()
-    plans_desc = ", ".join(f"{k}: {v['label']} (${v['price']})" for k, v in PLANS.items())
+    plans_desc = ", ".join(
+        f"{k}: {v['label']} ({format_price(v['price'])})"
+        for k, v in PLANS.items()
+    )
     system_instruction = custom_prompt or (
-        "អ្នកគឺជាជំនួយការឆ្លើយតបអតិថិជនជាភាសាខ្មែរ សម្រាប់ Telegram Bot លក់រឿង VIP។ "
+        f"អ្នកគឺជាជំនួយការឆ្លើយតបអតិថិជនជាភាសាខ្មែរ សម្រាប់ {BOT_NAME}។ "
         f"គម្រោង VIP មាន៖ {plans_desc}។ "
         f"ទំនាក់ទំនង Admin៖ {ADMIN_CONTACT}។ "
         "ឆ្លើយតបឱ្យខ្លី ច្បាស់ រួសរាយ និងណែនាំឱ្យចុច «💳 បង់ប្រាក់» ដើម្បីទទួល QR Code និងផ្ញើវិក្កយបត្រ។"

@@ -7,6 +7,7 @@ from aiogram.fsm.context import FSMContext
 from aiogram.fsm.state import State, StatesGroup
 from aiogram.types import (
     CallbackQuery,
+    FSInputFile,
     InlineKeyboardButton,
     InlineKeyboardMarkup,
     KeyboardButton,
@@ -17,11 +18,12 @@ from aiogram.types import (
 )
 
 from ai_reply import generate_ai_reply
-from config import ABA_INFO, ACLEDA_INFO, ACLEDA_LINK, ADMIN_CONTACT, ADMIN_IDS, PLANS, WEBAPP_URL, WING_INFO
+from config import ABA_INFO, ACLEDA_INFO, ACLEDA_LINK, ADMIN_CONTACT, BOT_NAME, PLANS, WEBAPP_URL, WING_INFO, format_price, get_khqr_image_path
 from database import (
     create_pending_payment,
     find_auto_reply,
     get_all_stories,
+    get_admin_ids,
     get_subscription,
     log_user_message,
     mark_message_replied,
@@ -49,7 +51,7 @@ def build_plan_keyboard() -> InlineKeyboardMarkup:
     buttons = [
         [
             InlineKeyboardButton(
-                text=f"📦 {info['label']} — ${info['price']}",
+                text=f"📦 {info['label']} — {format_price(info['price'])}",
                 callback_data=f"pay_plan:{code}",
             )
         ]
@@ -58,7 +60,7 @@ def build_plan_keyboard() -> InlineKeyboardMarkup:
     return InlineKeyboardMarkup(inline_keyboard=buttons)
 
 
-def build_payment_methods_text() -> str:
+def build_payment_methods_text(has_qr_photo: bool = False) -> str:
     lines = []
     if ACLEDA_INFO:
         lines.append(f"• ACLEDA: <code>{ACLEDA_INFO}</code>")
@@ -68,7 +70,13 @@ def build_payment_methods_text() -> str:
         lines.append(f"• Wing: <code>{WING_INFO}</code>")
     if ACLEDA_LINK.startswith(("http://", "https://")):
         lines.append(f"• ACLEDA Link: {ACLEDA_LINK}")
-    return "\n".join(lines) if lines else "• សូមទាក់ទង Admin ដើម្បីទទួលព័ត៌មានបង់ប្រាក់"
+    if lines:
+        return "\n".join(lines)
+    if has_qr_photo:
+        return "• សូមស្កេន KHQR ខាងលើដើម្បីបង់ប្រាក់"
+    if get_khqr_image_path():
+        return "• មាន KHQR សម្រាប់ស្កេនបង់ប្រាក់ (សូមជ្រើសរើសគម្រោងខាងក្រោម)"
+    return "• សូមទាក់ទង Admin ដើម្បីទទួលព័ត៌មានបង់ប្រាក់"
 
 
 async def send_status_info(message: Message) -> None:
@@ -142,7 +150,7 @@ async def cmd_start(message: Message, state: FSMContext) -> None:
         await upsert_user(user.id, user.username, user.full_name)
 
     await message.answer(
-        "សួស្តី! សូមស្វាគមន៍មកកាន់ Bot លក់រឿង VIP 🎬\n"
+        f"សួស្តី! សូមស្វាគមន៍មកកាន់ {BOT_NAME} 🎬\n"
         "សូមជ្រើសរើសម៉ឺនុយខាងក្រោម៖",
         reply_markup=MAIN_MENU,
     )
@@ -184,7 +192,7 @@ async def menu_watch(message: Message) -> None:
 async def menu_payment(message: Message, state: FSMContext) -> None:
     await state.clear()
     plans_text = "\n".join(
-        f"• <b>{code}</b>: {info['label']} — <b>${info['price']}</b>"
+        f"• <b>{code}</b>: {info['label']} — <b>{format_price(info['price'])}</b>"
         for code, info in PLANS.items()
     )
     await message.answer(
@@ -217,13 +225,27 @@ async def cb_select_plan(callback: CallbackQuery, state: FSMContext) -> None:
             ]
         )
 
+    khqr_path = get_khqr_image_path()
+    qr_url = get_qr_image_url()
     caption = (
-        f"📦 អ្នកបានជ្រើសរើស៖ <b>{plan['label']} (${plan['price']})</b>\n\n"
-        "🏦 សូមស្កេន QR ឬវេរប្រាក់ទៅ៖\n"
-        f"{build_payment_methods_text()}\n\n"
+        f"📦 អ្នកបានជ្រើសរើស៖ <b>{plan['label']} ({format_price(plan['price'])})</b>\n\n"
+        "🏦 សូមស្កេន KHQR ឬវេរប្រាក់ទៅ៖\n"
+        f"{build_payment_methods_text(has_qr_photo=bool(khqr_path or qr_url))}\n\n"
         "📸 បន្ទាប់មក សូមផ្ញើ <b>រូបភាពវិក្កយបត្រ (Screenshot)</b> មកក្នុង Chat នេះឥឡូវនេះ!"
     )
-    qr_url = get_qr_image_url()
+    if khqr_path:
+        try:
+            await callback.message.answer_photo(
+                photo=FSInputFile(khqr_path),
+                caption=caption,
+                parse_mode="HTML",
+                reply_markup=pay_kb,
+            )
+            await callback.answer()
+            return
+        except Exception as e:
+            logger.warning("Failed to send local KHQR photo: %s", e)
+
     if qr_url:
         try:
             await callback.message.answer_photo(
@@ -270,7 +292,7 @@ async def handle_payment_screenshot(message: Message, state: FSMContext, bot: Bo
         f"🧾 <b>សំណើបង់ប្រាក់ថ្មី #{payment_id}</b>\n"
         f"👤 User: {user.full_name} ({username_str})\n"
         f"🆔 User ID: <code>{user.id}</code>\n"
-        f"📦 គម្រោង: <b>{plan_code}</b> ({plan['label']} — ${plan['price']})"
+        f"📦 គម្រោង: <b>{plan_code}</b> ({plan['label']} — {format_price(plan['price'])})"
     )
     admin_kb = InlineKeyboardMarkup(
         inline_keyboard=[
@@ -287,7 +309,7 @@ async def handle_payment_screenshot(message: Message, state: FSMContext, bot: Bo
         ]
     )
 
-    for admin_id in ADMIN_IDS:
+    for admin_id in await get_admin_ids():
         try:
             await bot.send_photo(
                 chat_id=admin_id,
@@ -318,7 +340,7 @@ async def cb_faq(callback: CallbackQuery) -> None:
     answers = {
         "price": (
             "💰 <b>តម្លៃគម្រោង VIP</b>\n"
-            + "\n".join(f"• {info['label']} — <b>${info['price']}</b>" for info in PLANS.values())
+            + "\n".join(f"• {info['label']} — <b>{format_price(info['price'])}</b>" for info in PLANS.values())
         ),
         "pay": (
             "📱 <b>របៀបបង់ប្រាក់ និងស្កេន QR</b>\n"
@@ -369,7 +391,7 @@ async def handle_user_question(message: Message, state: FSMContext, bot: Bot) ->
     if any(k in q for k in ("តម្លៃ", "ប៉ុន្មាន", "price", "plan", "ខែ", "ឆ្នាំ")):
         reply = (
             "💰 <b>តម្លៃគម្រោង VIP</b>\n"
-            + "\n".join(f"• {info['label']} — <b>${info['price']}</b>" for info in PLANS.values())
+            + "\n".join(f"• {info['label']} — <b>{format_price(info['price'])}</b>" for info in PLANS.values())
             + "\n\nចុច «💳 បង់ប្រាក់» ដើម្បីទទួល QR Code បង់ប្រាក់!"
         )
         await message.answer(reply, parse_mode="HTML")
@@ -400,7 +422,7 @@ async def handle_user_question(message: Message, state: FSMContext, bot: Bot) ->
         )
         if user:
             uname = f"@{user.username}" if user.username else "គ្មាន Username"
-            for admin_id in ADMIN_IDS:
+            for admin_id in await get_admin_ids():
                 try:
                     await bot.send_message(
                         admin_id,
