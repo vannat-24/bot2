@@ -24,6 +24,16 @@ def _parse_int(value: str | None, default: int) -> int:
     return default
 
 
+def _parse_float(value: str | None, default: float) -> float:
+    cleaned = (value or "").strip()
+    if not cleaned:
+        return default
+    try:
+        return float(cleaned)
+    except ValueError:
+        return default
+
+
 BOT_TOKEN: str = os.getenv("BOT_TOKEN", "").strip()
 BOT_NAME: str = os.getenv("BOT_NAME", "Khmer Movie").strip()
 BOT_USERNAME: str = os.getenv("BOT_USERNAME", "").strip().lstrip("@")
@@ -43,30 +53,47 @@ ACLEDA_LINK: str = os.getenv("ACLEDA_LINK", "").strip()
 ABA_INFO: str = os.getenv("ABA_INFO", "").strip()
 WING_INFO: str = os.getenv("WING_INFO", "").strip()
 KHQR_IMAGE_PATH: str = os.getenv("KHQR_IMAGE_PATH", "").strip()
-CURRENCY_SYMBOL: str = os.getenv("CURRENCY_SYMBOL", "៛").strip()
-MONTHLY_PRICE_RIEL: int = _parse_int(os.getenv("MONTHLY_PRICE_RIEL"), 4000)
+CURRENCY_SYMBOL: str = os.getenv("CURRENCY_SYMBOL", "$").strip() or "$"
+MONTHLY_PRICE: float = _parse_float(
+    os.getenv("MONTHLY_PRICE_USD") or os.getenv("MONTHLY_PRICE_RIEL"), 1.25
+)
+THREE_MONTH_PRICE: float = _parse_float(os.getenv("THREE_MONTH_PRICE_USD"), 3.0)
+
 
 class Plan(TypedDict):
     label: str
     days: int
-    price: int
+    price: float
 
 
 PLANS: dict[str, Plan] = {
     "1m": {
         "label": "១ ខែ (30 ថ្ងៃ)",
         "days": 30,
-        "price": MONTHLY_PRICE_RIEL,
+        "price": MONTHLY_PRICE,
+    },
+    "3m": {
+        "label": "៣ ខែ (90 ថ្ងៃ)",
+        "days": 90,
+        "price": THREE_MONTH_PRICE,
     },
 }
 
 
 def format_price(amount: int | float) -> str:
-    return f"{amount:,.0f}{CURRENCY_SYMBOL}"
+    if float(amount).is_integer():
+        return f"{amount:,.0f}{CURRENCY_SYMBOL}"
+    formatted = f"{amount:,.2f}".rstrip("0").rstrip(".")
+    return f"{formatted}{CURRENCY_SYMBOL}"
 
 
-def get_khqr_image_path() -> Path | None:
-    """Return the configured local KHQR image path if the file exists."""
+def get_khqr_image_path(plan_code: str | None = None) -> Path | None:
+    """Return the configured local KHQR image path for a plan if the file exists."""
+    if plan_code:
+        for ext in ("jpg", "jpeg", "png"):
+            plan_path = BASE_DIR / "assets" / f"khqr_{plan_code}.{ext}"
+            if plan_path.is_file():
+                return plan_path
     if KHQR_IMAGE_PATH:
         candidate = Path(KHQR_IMAGE_PATH)
         if not candidate.is_absolute():

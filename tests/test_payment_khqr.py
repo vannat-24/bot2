@@ -30,39 +30,57 @@ class PaymentKhqrTests(unittest.IsolatedAsyncioTestCase):
             ):
                 self.assertIsNone(config.get_khqr_image_path())
 
-    async def test_select_plan_sends_local_khqr_photo(self) -> None:
-        message = SimpleNamespace(
-            answer_photo=AsyncMock(),
-            answer=AsyncMock(),
-        )
-        callback = SimpleNamespace(
-            data="pay_plan:1m",
-            message=message,
-            answer=AsyncMock(),
-        )
-        state = SimpleNamespace(
-            update_data=AsyncMock(),
-            set_state=AsyncMock(),
-        )
+    def test_plan_prices_and_khqr_images(self) -> None:
+        self.assertEqual(config.format_price(config.PLANS["1m"]["price"]), "1.25$")
+        self.assertEqual(config.format_price(config.PLANS["3m"]["price"]), "3$")
+        self.assertEqual(config.PLANS["1m"]["days"], 30)
+        self.assertEqual(config.PLANS["3m"]["days"], 90)
 
-        with (
-            patch.object(user_handlers, "ACLEDA_INFO", ""),
-            patch.object(user_handlers, "ACLEDA_LINK", ""),
-            patch.object(user_handlers, "ABA_INFO", ""),
-            patch.object(user_handlers, "WING_INFO", ""),
+        khqr_1m = config.get_khqr_image_path("1m")
+        khqr_3m = config.get_khqr_image_path("3m")
+        self.assertIsNotNone(khqr_1m)
+        self.assertIsNotNone(khqr_3m)
+        self.assertEqual(khqr_1m.name, "khqr_1m.jpg")
+        self.assertEqual(khqr_3m.name, "khqr_3m.jpg")
+
+    async def test_select_plan_sends_plan_specific_khqr_photo(self) -> None:
+        for plan_code, expected_price, expected_filename in (
+            ("1m", "1.25$", "khqr_1m.jpg"),
+            ("3m", "3$", "khqr_3m.jpg"),
         ):
-            await user_handlers.cb_select_plan(callback, state)
+            message = SimpleNamespace(
+                answer_photo=AsyncMock(),
+                answer=AsyncMock(),
+            )
+            callback = SimpleNamespace(
+                data=f"pay_plan:{plan_code}",
+                message=message,
+                answer=AsyncMock(),
+            )
+            state = SimpleNamespace(
+                update_data=AsyncMock(),
+                set_state=AsyncMock(),
+            )
 
-        state.update_data.assert_awaited_once_with(plan="1m")
-        state.set_state.assert_awaited_once_with(
-            user_handlers.PaymentState.waiting_for_screenshot
-        )
-        message.answer_photo.assert_awaited_once()
-        kwargs = message.answer_photo.await_args.kwargs
-        self.assertIsInstance(kwargs["photo"], FSInputFile)
-        self.assertIn("4,000៛", kwargs["caption"])
-        self.assertIn("KHQR", kwargs["caption"])
-        callback.answer.assert_awaited_once()
+            with (
+                patch.object(user_handlers, "ACLEDA_INFO", ""),
+                patch.object(user_handlers, "ACLEDA_LINK", ""),
+                patch.object(user_handlers, "ABA_INFO", ""),
+                patch.object(user_handlers, "WING_INFO", ""),
+            ):
+                await user_handlers.cb_select_plan(callback, state)
+
+            state.update_data.assert_awaited_once_with(plan=plan_code)
+            state.set_state.assert_awaited_once_with(
+                user_handlers.PaymentState.waiting_for_screenshot
+            )
+            message.answer_photo.assert_awaited_once()
+            kwargs = message.answer_photo.await_args.kwargs
+            self.assertIsInstance(kwargs["photo"], FSInputFile)
+            self.assertEqual(Path(kwargs["photo"].path).name, expected_filename)
+            self.assertIn(expected_price, kwargs["caption"])
+            self.assertIn("KHQR", kwargs["caption"])
+            callback.answer.assert_awaited_once()
 
 
 if __name__ == "__main__":

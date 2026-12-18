@@ -292,8 +292,9 @@ async def cb_reject_payment(callback: CallbackQuery, bot: Bot) -> None:
 async def cmd_grant(message: Message, bot: Bot) -> None:
     parts = (message.text or "").split()
     if len(parts) != 3:
+        plan_opts = "|".join(PLANS.keys())
         await message.answer(
-            "ទម្រង់ប្រើ៖ <code>/grant &lt;user_id&gt; &lt;1m&gt;</code>",
+            f"ទម្រង់ប្រើ៖ <code>/grant &lt;user_id&gt; &lt;{plan_opts}&gt;</code>",
             parse_mode="HTML",
         )
         return
@@ -306,7 +307,7 @@ async def cmd_grant(message: Message, bot: Bot) -> None:
 
     plan_code = parts[2].lower()
     if plan_code not in PLANS:
-        await message.answer("❌ គម្រោងត្រូវតែជា 1m។")
+        await message.answer(f"❌ គម្រោងត្រូវតែជា {', '.join(PLANS.keys())}។")
         return
 
     expires_at, invite_link, user_notified = await activate_user_subscription(

@@ -62,7 +62,9 @@ def build_plan_keyboard() -> InlineKeyboardMarkup:
     return InlineKeyboardMarkup(inline_keyboard=buttons)
 
 
-def build_payment_methods_text(has_qr_photo: bool = False) -> str:
+def build_payment_methods_text(
+    has_qr_photo: bool = False, plan_code: str | None = None
+) -> str:
     lines = []
     if ACLEDA_INFO:
         lines.append(f"• ACLEDA: <code>{ACLEDA_INFO}</code>")
@@ -76,7 +78,7 @@ def build_payment_methods_text(has_qr_photo: bool = False) -> str:
         return "\n".join(lines)
     if has_qr_photo:
         return "• សូមស្កេន KHQR ខាងលើដើម្បីបង់ប្រាក់"
-    if get_khqr_image_path():
+    if get_khqr_image_path(plan_code) or any(get_khqr_image_path(code) for code in PLANS):
         return "• មាន KHQR សម្រាប់ស្កេនបង់ប្រាក់ (សូមជ្រើសរើសគម្រោងខាងក្រោម)"
     return "• សូមទាក់ទង Admin ដើម្បីទទួលព័ត៌មានបង់ប្រាក់"
 
@@ -227,12 +229,12 @@ async def cb_select_plan(callback: CallbackQuery, state: FSMContext) -> None:
             ]
         )
 
-    khqr_path = get_khqr_image_path()
+    khqr_path = get_khqr_image_path(plan_code)
     qr_url = get_qr_image_url()
     caption = (
         f"📦 អ្នកបានជ្រើសរើស៖ <b>{plan['label']} ({format_price(plan['price'])})</b>\n\n"
         "🏦 សូមស្កេន KHQR ឬវេរប្រាក់ទៅ៖\n"
-        f"{build_payment_methods_text(has_qr_photo=bool(khqr_path or qr_url))}\n\n"
+        f"{build_payment_methods_text(has_qr_photo=bool(khqr_path or qr_url), plan_code=plan_code)}\n\n"
         "📸 បន្ទាប់មក សូមផ្ញើ <b>រូបភាពវិក្កយបត្រ (Screenshot)</b> មកក្នុង Chat នេះឥឡូវនេះ!"
     )
     if khqr_path:

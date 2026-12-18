@@ -55,12 +55,13 @@ not needed for this deployment.
 | `CRON_SECRET` | Secret for protected admin API, cron, and webhook registration |
 | `ADMIN_CONTACT` | Public support contact shown to users |
 | `ACLEDA_INFO`, `ACLEDA_LINK`, `ABA_INFO`, `WING_INFO` | Optional payment instructions |
-| `KHQR_IMAGE_PATH` | Optional path to KHQR image (defaults to `assets/khqr.png` if present) |
-| `CURRENCY_SYMBOL` | Defaults to `៛` |
-| `MONTHLY_PRICE_RIEL` | Monthly plan price in riel; defaults to `4000` |
+| `KHQR_IMAGE_PATH` | Optional fallback path to KHQR image (per-plan `assets/khqr_1m.jpg` and `assets/khqr_3m.jpg` are used first) |
+| `CURRENCY_SYMBOL` | Defaults to `$` |
+| `MONTHLY_PRICE_USD` | 1-month plan price; defaults to `1.25` |
+| `THREE_MONTH_PRICE_USD` | 3-month plan price; defaults to `3` |
 | `DB_PATH` | SQLite path for local development; defaults to `khmer_movie_bot.db` |
 
-The default membership plan is **១ ខែ (30 ថ្ងៃ) for 4,000៛**. Payment account
+The membership plans are **១ ខែ (30 ថ្ងៃ) for 1.25$** and **៣ ខែ (90 ថ្ងៃ) for 3$**. Payment account
 details are intentionally empty until configured. If no payment details are
 set, the bot asks users to contact the Admin. Users send receipt screenshots
 to the bot and an Admin or Super Admin approves them.
