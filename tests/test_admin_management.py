@@ -8,7 +8,8 @@ import config
 import database
 import api.index as vercel_api
 from fastapi import HTTPException
-from handlers.admin import AdminFilter
+from handlers.admin import AdminFilter, cmd_checkchannel
+import handlers.admin as admin_handlers
 
 
 class AdminManagementTests(unittest.IsolatedAsyncioTestCase):
@@ -108,6 +109,48 @@ class AdminManagementTests(unittest.IsolatedAsyncioTestCase):
             database._normalize_pg_dsn("  'postgresql://u:p@h/db'  "),
             "postgresql://u:p@h/db",
         )
+
+    async def test_checkchannel_reports_bot_and_channel_status(self) -> None:
+        msg = SimpleNamespace(from_user=SimpleNamespace(id=101), answer=AsyncMock())
+        fake_bot = SimpleNamespace(
+            get_me=AsyncMock(return_value=SimpleNamespace(id=999, username="my_new_bot")),
+            get_chat=AsyncMock(return_value=SimpleNamespace(title="My VIP Channel")),
+            get_chat_member=AsyncMock(
+                return_value=SimpleNamespace(
+                    status="administrator",
+                    can_invite_users=True,
+                    can_restrict_members=True,
+                )
+            ),
+        )
+        with (
+            patch.object(admin_handlers, "SUPER_ADMIN_IDS", [101]),
+            patch.object(admin_handlers, "CHANNEL_ID", -1001234567890),
+        ):
+            await cmd_checkchannel(msg, fake_bot)
+
+        reply = msg.answer.await_args.args[0]
+        self.assertIn("@my_new_bot", reply)
+        self.assertIn("My VIP Channel", reply)
+        self.assertIn("-1001234567890", reply)
+        self.assertIn("Invite Users via Link: ✅", reply)
+
+    async def test_checkchannel_reports_chat_not_found(self) -> None:
+        msg = SimpleNamespace(from_user=SimpleNamespace(id=101), answer=AsyncMock())
+        fake_bot = SimpleNamespace(
+            get_me=AsyncMock(return_value=SimpleNamespace(id=999, username="my_new_bot")),
+            get_chat=AsyncMock(side_effect=RuntimeError("Bad Request: chat not found")),
+        )
+        with (
+            patch.object(admin_handlers, "SUPER_ADMIN_IDS", [101]),
+            patch.object(admin_handlers, "CHANNEL_ID", -1001234567890),
+        ):
+            await cmd_checkchannel(msg, fake_bot)
+
+        reply = msg.answer.await_args.args[0]
+        self.assertIn("@my_new_bot", reply)
+        self.assertIn("-1001234567890", reply)
+        self.assertIn("chat not found", reply)
 
 
 if __name__ == "__main__":

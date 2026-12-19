@@ -659,3 +659,52 @@ async def cmd_audit(message: Message) -> None:
         "🛡️ <b>កំណត់ត្រាសកម្មភាព Admin ថ្មីៗ</b>\n\n" + "\n".join(lines),
         parse_mode="HTML",
     )
+
+
+@router.message(Command("checkchannel"))
+async def cmd_checkchannel(message: Message, bot: Bot) -> None:
+    if not await require_super_admin(message):
+        return
+
+    me = await bot.get_me()
+    bot_handle = f"@{html.escape(me.username)}" if me.username else str(me.id)
+
+    if CHANNEL_ID == 0:
+        await message.answer(
+            f"🤖 Bot: {bot_handle}\n"
+            "❌ <code>CHANNEL_ID</code> បច្ចុប្បន្នគឺ <code>0</code> (មិនទាន់បានកំណត់ ឬទម្រង់ខុសក្នុង Environment Variables)។",
+            parse_mode="HTML",
+        )
+        return
+
+    try:
+        chat = await bot.get_chat(CHANNEL_ID)
+    except Exception as exc:
+        await message.answer(
+            f"🤖 Bot: {bot_handle}\n"
+            f"🆔 <code>CHANNEL_ID</code>: <code>{CHANNEL_ID}</code>\n"
+            f"❌ មិនអាចភ្ជាប់ទៅ Channel បានទេ៖ <code>{html.escape(str(exc))}</code>\n\n"
+            "👉 សូមពិនិត្យថា <code>CHANNEL_ID</code> ត្រូវនឹង Channel នោះ ហើយ Bot ខាងលើត្រូវបាន Add ជា Admin ក្នុង Channel នោះ។",
+            parse_mode="HTML",
+        )
+        return
+
+    status_line = "មិនទាន់ជា Admin"
+    can_invite = False
+    can_ban = False
+    try:
+        member = await bot.get_chat_member(CHANNEL_ID, me.id)
+        status_line = str(getattr(member, "status", "unknown"))
+        can_invite = bool(getattr(member, "can_invite_users", False))
+        can_ban = bool(getattr(member, "can_restrict_members", False))
+    except Exception as exc:
+        status_line = f"error: {exc}"
+
+    await message.answer(
+        f"🤖 Bot: {bot_handle}\n"
+        f"📢 Channel: <b>{html.escape(chat.title or str(CHANNEL_ID))}</b> (<code>{CHANNEL_ID}</code>)\n"
+        f"🛡️ Bot Role: <code>{html.escape(status_line)}</code>\n"
+        f"🔗 Invite Users via Link: {'✅' if can_invite else '❌'}\n"
+        f"🚫 Ban Users: {'✅' if can_ban else '❌'}",
+        parse_mode="HTML",
+    )
